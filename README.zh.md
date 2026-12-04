@@ -1,8 +1,8 @@
-# dsh-side
+# dsh-margin (`dsh-side`)
 
 [English](README.md) | 中文
 
-零外部依赖的 DeepSeek Harness（DSH）插件，为 DSH 桌面端与 Web 端提供 Codex 风格的 **侧边栏分支对话**、**划词胶囊注释**、**最近一条消息原地改写** 以及 **`⌘ + F` 会话内搜索**。
+**dsh-margin** 是一款零外部依赖的 DeepSeek Harness（DSH）插件，为 DSH 桌面端与 Web 端提供 **Codex 风格侧边栏分支对话**、**划词胶囊注释与高亮批注**、**最近一条消息原地编辑改写** 以及 **`⌘ + F` 会话内搜索**。
 
 ## 核心功能
 

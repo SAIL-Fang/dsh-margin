@@ -1,8 +1,8 @@
-# dsh-side
+# dsh-margin (`dsh-side`)
 
 English | [中文](README.zh.md)
 
-A zero-dependency DeepSeek Harness (DSH) plugin that brings Codex-style **sidebar forked chat**, **inline text selection annotations**, **latest-message in-place editing**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
+**dsh-margin** is a zero-dependency DeepSeek Harness (DSH) plugin that brings **Codex-style sidebar forked chat**, **inline text selection annotations**, **latest-message in-place editing**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
 
 ## Features
 

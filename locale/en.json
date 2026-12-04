@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Side Chat & Annotations",
-    "description": "Codex-style sidebar forked chat, inline selection annotations, latest-message in-place editing, and Cmd+F in-session search.",
+    "title": "dsh-margin",
+    "description": "Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search.",
     "detail": "docs/DETAIL.md"
   }
 }

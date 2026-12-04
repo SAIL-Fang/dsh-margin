@@ -1,0 +1,258 @@
+const TAG_LABELS = {
+  zh: {
+    comment: '注释',
+    fix: '修改建议',
+    question: '疑问',
+    note: '备忘',
+  },
+  en: {
+    comment: 'Comment',
+    fix: 'Fix request',
+    question: 'Question',
+    note: 'Note',
+  },
+};
+
+export function formatBlockquote(text) {
+  const normalized = String(text ?? '').replace(/\r\n/g, '\n').trim();
+  if (!normalized) return '';
+  return normalized
+    .split('\n')
+    .map((line) => (line.length === 0 ? '>' : `> ${line}`))
+    .join('\n');
+}
+
+export function getTagLabel(tag, locale = 'zh') {
+  const lang = String(locale).toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return TAG_LABELS[lang][tag] || TAG_LABELS[lang].comment;
+}
+
+export function formatSingleAnnotationPrompt(annotation, options = {}) {
+  if (!annotation) return '';
+  const lang = String(options.locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  const tagLabel = getTagLabel(annotation.tag || 'comment', lang);
+  const quote = formatBlockquote(annotation.selectedText || '');
+  const comment = String(annotation.comment || '').trim();
+  const sourceNote = annotation.anchor?.label ? ` (${annotation.anchor.label})` : '';
+  const header = `[${tagLabel}]${sourceNote}`;
+  const parts = [header];
+  if (quote) parts.push(quote);
+  if (comment) parts.push(comment);
+  return parts.join('\n\n');
+}
+
+export function formatBatchReviewPrompt(annotations, options = {}) {
+  const list = Array.isArray(annotations) ? annotations : [];
+  const onlyOpen = options.onlyOpen !== false;
+  const filtered = onlyOpen ? list.filter((item) => (item.status || 'open') === 'open') : list;
+  if (filtered.length === 0) return '';
+
+  const lang = String(options.locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  if (filtered.length === 1) {
+    return formatSingleAnnotationPrompt(filtered[0], { locale: lang });
+  }
+
+  const intro = lang === 'zh'
+    ? `以下是针对当前上下文的 ${filtered.length} 条行内注释，请逐一参考并回应：`
+    : `Here are ${filtered.length} inline annotations on the current context. Please address each one:`;
+
+  const blocks = filtered.map((item, index) => {
+    const tagLabel = getTagLabel(item.tag || 'comment', lang);
+    const quote = formatBlockquote(item.selectedText || '');
+    const comment = String(item.comment || '').trim();
+    const lines = [`### ${index + 1}. [${tagLabel}]`];
+    if (quote) lines.push(quote);
+    if (comment) lines.push(comment);
+    return lines.join('\n\n');
+  });
+
+  return `${intro}\n\n${blocks.join('\n\n---\n\n')}`;
+}
+
+export function formatSideChatSnippetPrompt(selectedText, comment = '', options = {}) {
+  const quote = formatBlockquote(selectedText);
+  const note = String(comment || '').trim();
+  if (!quote && !note) return '';
+  if (!quote) return note;
+  if (!note) {
+    const lang = String(options.locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const promptHint = lang === 'zh'
+      ? '请结合上下文帮我分析或解释上面这段内容：'
+      : 'Based on our forked context, please explain or analyze the excerpt above:';
+    return `${quote}\n\n${promptHint}`;
+  }
+  return `${quote}\n\n${note}`;
+}
+
+export const NOTES_BLOCK_START = '<!-- dsh-side-notes:start -->';
+export const NOTES_BLOCK_END = '<!-- dsh-side-notes:end -->';
+
+function buildCompactContextWindow(selectedText, anchor) {
+  const exact = String(selectedText || '').trim();
+  if (!exact || exact.length >= 32) return '';
+  const prefix = typeof anchor?.prefix === 'string' ? anchor.prefix.replace(/\s+/g, ' ').trim().slice(-28) : '';
+  const suffix = typeof anchor?.suffix === 'string' ? anchor.suffix.replace(/\s+/g, ' ').trim().slice(0, 28) : '';
+  if (!prefix && !suffix) return '';
+  return `${prefix ? `…${prefix}` : ''}【${exact}】${suffix ? `${suffix}…` : ''}`;
+}
+
+export function formatAttachedAnnotationsForSend(annotations, userText = '', options = {}) {
+  const list = Array.isArray(annotations) ? annotations.filter(Boolean) : [];
+  const trimmedUserText = String(userText || '').trim();
+  if (list.length === 0) return trimmedUserText;
+
+  const lang = String(options.locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  const heading = lang === 'zh'
+    ? `[附带 ${list.length} 条注释]`
+    : `[Attached ${list.length} annotation${list.length === 1 ? '' : 's'}]`;
+
+  const blocks = list.map((item, idx) => {
+    const tag = item.tag || 'comment';
+    const sourceLabel = item.anchor?.label ? String(item.anchor.label).trim() : '';
+    const metaParts = [];
+    if (tag !== 'comment') metaParts.push(getTagLabel(tag, lang));
+    if (sourceLabel) metaParts.push(sourceLabel);
+    const headerSuffix = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+    const quote = formatBlockquote(item.selectedText || '');
+    const contextSnippet = buildCompactContextWindow(item.selectedText, item.anchor);
+    const comment = String(item.comment || '').trim();
+
+    if (lang === 'zh') {
+      const lines = [`${idx + 1}.${headerSuffix}`];
+      if (quote) lines.push(`所选文本：\n${quote}`);
+      if (contextSnippet) lines.push(`周边上下文：${contextSnippet}`);
+      if (comment) lines.push(`用户评论：${comment}`);
+      return lines.join('\n');
+    }
+
+    const lines = [`${idx + 1}.${headerSuffix}`];
+    if (quote) lines.push(`Selected text:\n${quote}`);
+    if (contextSnippet) lines.push(`Surrounding context: ${contextSnippet}`);
+    if (comment) lines.push(`User comment: ${comment}`);
+    return lines.join('\n');
+  });
+
+  const payload = `${NOTES_BLOCK_START}\n${heading}\n\n${blocks.join('\n\n')}\n${NOTES_BLOCK_END}`;
+  if (!trimmedUserText) return payload;
+  return `${payload}\n\n${trimmedUserText}`;
+}
+
+export function parseAttachedAnnotationsBlock(blockText) {
+  const raw = String(blockText || '')
+    .replace(NOTES_BLOCK_START, '')
+    .replace(NOTES_BLOCK_END, '')
+    .trim();
+  const countMatch = raw.match(/^\[(?:附带\s+(\d+)\s*条(?:行内)?注释|Attached\s+(\d+)\s+(?:inline\s+)?annotations?)\]/);
+  const declaredCount = countMatch ? Number(countMatch[1] || countMatch[2] || 0) : 0;
+  const body = countMatch ? raw.slice(countMatch[0].length).trim() : raw;
+
+  const chunks = body.split(/\n\n(?=\d+\.)/);
+  const items = [];
+  for (const chunk of chunks) {
+    const trimmed = chunk.trim();
+    if (!trimmed) continue;
+    const headerMatch = trimmed.match(/^(\d+)\.(?:\s*\(([^)]*)\))?\s*\n?([\s\S]*)$/);
+    if (!headerMatch) continue;
+    const index = Number(headerMatch[1]);
+    const source = (headerMatch[2] || '').trim();
+    const rest = headerMatch[3] || '';
+
+    const quoteLines = [];
+    let comment = '';
+    let context = '';
+    let mode = '';
+    for (const line of rest.split('\n')) {
+      if (/^(?:所选文本|Selected text)[：:]\s*$/.test(line.trim())) {
+        mode = 'quote';
+        continue;
+      }
+      if (/^(?:周边上下文|Surrounding context)[：:]/.test(line)) {
+        mode = 'context';
+        context = line.replace(/^(?:周边上下文|Surrounding context)[：:]\s*/, '').trim();
+        continue;
+      }
+      if (/^(?:用户评论|User comment)[：:]/.test(line)) {
+        mode = 'comment';
+        comment = line.replace(/^(?:用户评论|User comment)[：:]\s*/, '').trim();
+        continue;
+      }
+      if (mode === 'quote') {
+        quoteLines.push(line.replace(/^>\s?/, ''));
+      } else if (mode === 'comment') {
+        comment = comment ? `${comment}\n${line}` : line;
+      }
+    }
+
+    items.push({
+      index: Number.isFinite(index) && index > 0 ? index : items.length + 1,
+      source,
+      selectedText: quoteLines.join('\n').trim(),
+      context,
+      comment: comment.trim(),
+    });
+  }
+
+  return {
+    count: items.length > 0 ? items.length : declaredCount,
+    items,
+  };
+}
+
+export function matchAttachedAnnotationsBlock(text, from = 0) {
+  if (typeof text !== 'string' || !text) return undefined;
+  const startIdx = text.indexOf(NOTES_BLOCK_START, from);
+  if (startIdx !== -1) {
+    const endMarkerIdx = text.indexOf(NOTES_BLOCK_END, startIdx + NOTES_BLOCK_START.length);
+    if (endMarkerIdx !== -1) {
+      let end = endMarkerIdx + NOTES_BLOCK_END.length;
+      const hasTrailingText = text.slice(end).trim().length > 0;
+      if (hasTrailingText && text.slice(end, end + 2) === '\n\n') {
+        end += 2;
+      } else if (hasTrailingText && text[end] === '\n') {
+        end += 1;
+      }
+      const parsed = parseAttachedAnnotationsBlock(text.slice(startIdx, endMarkerIdx + NOTES_BLOCK_END.length));
+      if (parsed.count > 0) {
+        return {
+          start: startIdx,
+          end,
+          data: {
+            count: parsed.count,
+            items: parsed.items,
+            hasTrailingText,
+          },
+        };
+      }
+    }
+  }
+
+  // Backward-compatible recognition for already-sent messages without HTML comment delimiters.
+  if (from === 0 && /^\[(?:附带\s+\d+\s*条(?:行内)?注释|Attached\s+\d+\s+(?:inline\s+)?annotations?)\]\n\n1\./.test(text)) {
+    const matchCount = text.match(/^\[(?:附带\s+(\d+)\s*条(?:行内)?注释|Attached\s+(\d+)\s+(?:inline\s+)?annotations?)\]/);
+    const expected = Number(matchCount?.[1] || matchCount?.[2] || 0);
+    if (expected > 0) {
+      const parts = text.split('\n\n');
+      // parts[0] is heading, parts[1..expected] are the N annotation blocks, rest is user text.
+      if (parts.length >= expected + 1) {
+        const blockSlice = parts.slice(0, expected + 1).join('\n\n');
+        const parsed = parseAttachedAnnotationsBlock(blockSlice);
+        if (parsed.items.length === expected) {
+          let end = blockSlice.length;
+          const hasTrailingText = text.slice(end).trim().length > 0;
+          if (hasTrailingText && text.slice(end, end + 2) === '\n\n') end += 2;
+          return {
+            start: 0,
+            end,
+            data: {
+              count: parsed.count,
+              items: parsed.items,
+              hasTrailingText,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  return undefined;
+}

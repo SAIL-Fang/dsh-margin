@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy DSH contract', () => {
+  const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  assert.equal(pkg.name, 'dsh-side');
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.exports['.'], './index.js');
+  assert.equal(pkg.exports['./client'], './client.js');
+  assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
+  assert.equal(pkg.exports['./icon'], './icon.svg');
+  assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
+  assert.equal(pkg.dsh?.client?.platform, 'web');
+  assert.ok(Array.isArray(pkg.dsh?.client?.inject) && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'));
+
+  for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
+    const loc = JSON.parse(readFileSync(path.join(rootDir, localeFile), 'utf8'));
+    assert.ok(loc.meta?.title && loc.meta.title.length > 0);
+    assert.ok(loc.meta?.description && loc.meta.description.length > 20);
+    assert.ok(loc.meta?.detail && loc.meta.detail.endsWith('.md'));
+    const detailText = readFileSync(path.join(rootDir, loc.meta.detail), 'utf8').trim();
+    assert.match(detailText, /^!\[[^\]]+\]\(preview\.svg\)$/);
+  }
+
+  const iconStat = statSync(path.join(rootDir, 'icon.svg'));
+  assert.ok(iconStat.size > 100 && iconStat.size < 256 * 1024);
+  const previewSvg = readFileSync(path.join(rootDir, 'docs/preview.svg'), 'utf8');
+  assert.match(previewSvg, /viewBox="0 0 640 300"/);
+  assert.doesNotMatch(previewSvg, /<(text|script|style|foreignObject)\b/i);
+});
+
+test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/resources, and disposes cleanly', () => {
+  const clientCode = readFileSync(path.join(rootDir, 'client.js'), 'utf8');
+  assert.doesNotMatch(clientCode, /@deepseek-ai\/dsh-client-ui-primitives/);
+
+  let loadedModule = null;
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(entry) {
+          loadedModule = entry;
+        },
+      },
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+      },
+    },
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console,
+  };
+
+  vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' });
+  assert.ok(loadedModule, 'client.js must call window.__ModuleLoader__.load');
+  assert.equal(loadedModule.id, 'dsh-side');
+
+  const fakeReact = {
+    createElement: (...args) => ({ $$args: args }),
+    Fragment: Symbol('Fragment'),
+    memo: (fn) => fn,
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useCallback: (fn) => fn,
+    useRef: (init) => ({ current: init }),
+  };
+
+  const plugin = loadedModule.factory((id) => {
+    if (id === 'react') return fakeReact;
+    if (id === 'react-dom') return { createPortal: (node) => node };
+    throw new Error(`Unexpected browser require("${id}")`);
+  });
+
+  assert.equal(plugin.name, 'dsh-side');
+  assert.ok(Array.isArray(plugin.inject));
+
+  const registeredTabs = [];
+  const registeredSlots = [];
+  const registeredResources = [];
+  const disposers = [];
+
+  const mockCtx = {
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return dispose;
+    },
+    inject(deps, cb) {
+      if (deps.includes('conversation')) {
+        cb({ conversation: { input: { requestDraftInitialization: () => 'applied' } }, effect: () => () => {} });
+      }
+      if (deps.includes('uiWorkspace')) {
+        cb({ uiWorkspace: { openSession: () => {} }, effect: () => () => {} });
+      }
+      if (deps.includes('resources') && deps.includes('sidebarRightTabs')) {
+        cb(mockCtx);
+      }
+      if (deps.includes('uiConversation')) {
+        cb({
+          slots: mockCtx.slots,
+          uiConversation: { userText: { register: () => () => {} } },
+          effect: mockCtx.effect,
+        });
+      }
+    },
+    locale: {
+      register: () => () => {},
+      bind: () => (k) => k,
+      getLocale: () => ({ active: 'en' }),
+      subscribe: () => () => {},
+    },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: {}, ids: [] }) },
+      retain: () => ({ release: () => {}, ready: Promise.resolve({}) }),
+      binding: () => undefined,
+    },
+    sidebarRight: {
+      mounted: { getSnapshot: () => null, subscribe: () => () => {} },
+      openResource: () => {},
+      openTab: () => {},
+    },
+    sidebarRightTabs: {
+      register(def) {
+        registeredTabs.push(def);
+        return () => {};
+      },
+    },
+    resources: {
+      register(provider) {
+        registeredResources.push(provider);
+        return () => {};
+      },
+    },
+    slots: {
+      inject(_name, cb) {
+        return cb();
+      },
+      register(meta, component) {
+        registeredSlots.push({ meta, component });
+        return () => {};
+      },
+    },
+  };
+
+  plugin.apply(mockCtx);
+
+  assert.deepEqual(
+    registeredTabs.map((t) => t.id),
+    ['dsh-side/chat', 'dsh-side/annotations'],
+  );
+  assert.equal(registeredResources.length, 1);
+  assert.equal(registeredResources[0].protocol, 'dsh-side-chat');
+  assert.equal(registeredSlots.length, 9);
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.node' && s.meta.key === 'user' && s.meta.priority === -10));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.user.text.node' && s.meta.key === 'dshSideNotes'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.text-interaction' && s.meta.key === 'quote' && s.meta.priority === -10));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.input.dock' && s.meta.id === 'dsh-side-composer-notes'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'shell.overlay'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.session.header.utilities'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-side/chat'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-side/annotations'));
+  assert.equal(registeredTabs[0].title(''), 'Side chat');
+
+  // Clean teardown
+  for (const dispose of disposers) dispose();
+});

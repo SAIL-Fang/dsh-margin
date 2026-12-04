@@ -1,0 +1,64 @@
+# dsh-side
+
+English | [中文](README.zh.md)
+
+A zero-dependency DeepSeek Harness (DSH) plugin that brings Codex-style **sidebar forked chat**, **inline text selection annotations**, **latest-message in-place editing**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
+
+## Features
+
+1. **Codex-style Sidebar Forked Chat**
+   - Fork the active conversation into the right sidebar with full inherited parent context (`session.fork` + durable lineage metadata).
+   - Clean empty canvas by default (inherited parent turns are hidden visually while remaining 100% present in the model's context; toggleable anytime via **Show context**).
+   - Ephemeral scratchpad lifecycle: closing a side-chat tab or restarting Desktop automatically archives and cleans up disposable side chats so they never clutter the left workspace sidebar. Click **Open in main** to promote a side chat into a permanent session.
+
+2. **Inline Text Selection Annotations**
+   - Select any text in chat to open a floating action bar (**Add to chat** | **Ask in side chat**).
+   - Clicking **Add to chat** opens a single-line Codex-style comment capsule (`Add optional comment... [✓]`), highlights the text via non-destructive `CSS.highlights`, and pins numbered badges (`1`, `2`, …).
+   - Pending annotations appear as a compact `[💬 N annotations ×]` chip above the composer (with hover/click preview, inline edit/delete, and empty-composer `Enter` or direct send).
+   - Sent annotations automatically attach structured context (`selected text`, `surrounding context`, `source`, `user comment`) for the model, while folding cleanly into a compact `[💬 N annotations]` pill inside the sent chat bubble via DSH's `UserText` renderer.
+   - Exposes the `dsh_side_notes` Host tool so the agent can also read and resolve annotations directly.
+
+3. **In-Place Edit & Rewind for the Latest User Message**
+   - Hover the latest user message to edit and resend it in place without creating a duplicate session.
+   - Uses a V4-compliant `user/message` `surfaceOp: replace` event on the same session, strips internal rewind markers from `llm/stream` so edits stay invisible to the model, and optionally purges rewound entries from local `dsh-mem0` SQLite storage when present (skipped cleanly when Mem0 is not installed).
+
+4. **`Cmd+F` / `Ctrl+F` In-Session Search**
+   - Press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux) in the main chat or side chat to open a floating find bar.
+   - Press `Enter` to search and jump (`Shift+Enter` / `Cmd+G` / `F3` for previous/next, `Aa` for case sensitivity, `Esc` to close), highlighted non-destructively via `CSS.highlights`.
+
+## Install
+
+### Option 1: From GitHub (no build step required)
+
+In DSH Desktop / Web **Plugins → Add plugin**, enter:
+
+```
+github:SAIL-Fang/dsh-side
+```
+
+Or via CLI:
+
+```sh
+dsh plugin add github:SAIL-Fang/dsh-side
+```
+
+### Option 2: From prebuilt GitHub Release tarball
+
+```sh
+dsh plugin add https://github.com/SAIL-Fang/dsh-side/releases/download/v1.0.0/dsh-side-1.0.0.tgz
+```
+
+Restart DeepSeek Harness after installing so Host endpoints (`/api/dsh-side`, `dsh_side_notes`, `llm/stream` filter) activate.
+
+## Development & Tests
+
+Zero external runtime dependencies.
+
+```sh
+npm run build:client
+npm test
+```
+
+## License
+
+[MIT](LICENSE)

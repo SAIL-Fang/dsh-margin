@@ -1,0 +1,316 @@
+import {
+  ANNOTATIONS_KIND,
+  ANNOTATIONS_TAB_ID,
+  LOCALE_NS,
+  SIDE_CHAT_ADDRESS_PREFIX,
+  SIDE_CHAT_KIND,
+  SIDE_CHAT_PROTOCOL,
+  SIDE_CHAT_TAB_ID,
+  parseSideChatAddress,
+} from '../shared/constants.js';
+import { CLIENT_LOCALES } from '../shared/locales.js';
+import { DSH_SIDE_STYLES } from './styles.js';
+import { SideClientController, resolveActiveLocaleCode } from './api-client.js';
+import { HighlightManager } from './highlight-manager.js';
+import { createSelectionOverlay } from './selection-overlay.js';
+import { EMBEDDED_CONVERSATION_SLOT, createSideChatComponents } from './side-chat-tab.js';
+import { createAnnotationsTab } from './annotations-tab.js';
+import { createHeaderActions } from './header-actions.js';
+import { createComposerNotesDock } from './composer-dock.js';
+import { createSentNotesUserText } from './sent-notes-node.js';
+import { createEditableUserMessageNodeView } from './editable-user-node.js';
+import { matchAttachedAnnotationsBlock } from '../shared/review-formatter.js';
+
+function waitForAbort(signal) {
+  if (!signal || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+}
+
+export function createClientPlugin(React, ReactDOM = null) {
+  const h = React.createElement;
+
+  function SideChatGuideIcon() {
+    return h('svg', {
+      viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': 'true',
+    },
+    h('rect', { x: 2.5, y: 3, width: 15, height: 14, rx: 3 }),
+    h('line', { x1: 11.5, y1: 3, x2: 11.5, y2: 17 }),
+    h('line', { x1: 5.5, y1: 8, x2: 9, y2: 8 }),
+    h('line', { x1: 5.5, y1: 11.5, x2: 8.2, y2: 11.5 }));
+  }
+
+  function AnnotationsGuideIcon() {
+    return h('svg', {
+      viewBox: '0 0 20 20', width: 18, height: 18, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': 'true',
+    },
+    h('path', { d: 'M3.5 4.5h13a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H8l-4 3v-3H3.5A1.5 1.5 0 0 1 2 13.5V6a1.5 1.5 0 0 1 1.5-1.5Z' }),
+    h('line', { x1: 6.5, y1: 8.5, x2: 13.5, y2: 8.5 }),
+    h('line', { x1: 6.5, y1: 11.5, x2: 11, y2: 11.5 }));
+  }
+
+  function apply(ctx) {
+    ctx.effect(() => {
+      if (typeof ctx.locale?.register === 'function') {
+        return ctx.locale.register(LOCALE_NS, CLIENT_LOCALES);
+      }
+      return () => {};
+    }, 'dsh-side: locales');
+
+    const boundT = typeof ctx.locale?.bind === 'function' ? ctx.locale.bind(LOCALE_NS) : null;
+    const translate = (key) => {
+      if (boundT) {
+        const val = boundT(key);
+        if (val && val !== key) return val;
+      }
+      const lang = resolveActiveLocaleCode(ctx);
+      return CLIENT_LOCALES[lang]?.[key] || CLIENT_LOCALES.en[key] || key;
+    };
+
+    ctx.effect(() => {
+      if (typeof document === 'undefined') return () => {};
+      const styleEl = document.createElement('style');
+      styleEl.setAttribute('data-dsh-side-styles', '1');
+      styleEl.setAttribute('data-plugin', 'dsh-side');
+      styleEl.textContent = DSH_SIDE_STYLES;
+      document.head.appendChild(styleEl);
+      return () => { styleEl.remove(); };
+    }, 'dsh-side: styles');
+
+    const controller = new SideClientController(ctx);
+    const highlights = new HighlightManager();
+    ctx.effect(() => {
+      let sidebarHideStyle = null;
+      const syncSidebarHide = () => {
+        if (typeof document === 'undefined' || !document.head) return;
+        const activeId = ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+        const rules = [];
+        for (const sideId of controller.getAllSideChatIds()) {
+          if (sideId && sideId !== activeId) {
+            rules.push(`[data-sidebar-list-area] [data-row-key="session:${sideId}"] { display: none !important; }`);
+          }
+        }
+        if (rules.length > 0) {
+          if (!sidebarHideStyle || !sidebarHideStyle.isConnected) {
+            sidebarHideStyle = document.querySelector('style[data-dsh-side-sidebar-hide="1"]');
+            if (!sidebarHideStyle) {
+              sidebarHideStyle = document.createElement('style');
+              sidebarHideStyle.setAttribute('data-dsh-side-sidebar-hide', '1');
+              sidebarHideStyle.setAttribute('data-plugin', 'dsh-side');
+              document.head.appendChild(sidebarHideStyle);
+            }
+          }
+          sidebarHideStyle.textContent = rules.join('\n');
+        } else if (sidebarHideStyle) {
+          sidebarHideStyle.textContent = '';
+        }
+      };
+      syncSidebarHide();
+      const unsubCtrl = controller.subscribe(syncSidebarHide);
+      const unsubMounted = typeof ctx.sidebarRight?.mounted?.subscribe === 'function'
+        ? ctx.sidebarRight.mounted.subscribe(syncSidebarHide)
+        : () => {};
+      // Hydrate all sideChatIds across every workspace immediately on startup.
+      void controller.refresh('__global__').then(syncSidebarHide).catch(() => {});
+      return () => {
+        unsubCtrl();
+        unsubMounted();
+        try { sidebarHideStyle?.remove(); } catch { /* ignore */ }
+        highlights.clear();
+        controller.dispose();
+      };
+    }, 'dsh-side: controller');
+
+    const { SideChatTab, EmbeddedConversationPanel } = createSideChatComponents(React, {
+      ctx, controller, translate,
+    });
+    const AnnotationsTab = createAnnotationsTab(React, {
+      ctx, controller, highlights, translate,
+    });
+    const HeaderSideActions = createHeaderActions(React, {
+      ctx, controller, translate,
+    });
+    const SelectionOverlay = createSelectionOverlay(React, {
+      ctx, controller, highlights, translate,
+    });
+    const ComposerNotesDock = createComposerNotesDock(React, ReactDOM, {
+      ctx, controller, highlights, translate,
+    });
+    const SentNotesUserText = createSentNotesUserText(React, ReactDOM, {
+      translate,
+    });
+    const EditableUserMessageNodeView = createEditableUserMessageNodeView(React, {
+      ctx, controller, translate,
+    });
+
+    const wireOptional = (deps, fn) => {
+      if (typeof ctx.inject === 'function') {
+        ctx.inject(deps, fn);
+      } else {
+        fn(ctx);
+      }
+    };
+
+    wireOptional(['slots', 'uiConversation'], (scope) => {
+      const notesUserTextRule = {
+        id: 'dshSideNotes',
+        order: -20,
+        match(text, from) {
+          const hit = matchAttachedAnnotationsBlock(text, from);
+          if (!hit) return undefined;
+          return { id: 'dshSideNotes', start: hit.start, end: hit.end, data: hit.data };
+        },
+      };
+      scope.effect(() => scope.uiConversation.userText.register(notesUserTextRule), 'dsh-side: userText rule');
+      scope.slots.inject('conversation.user.text.node', () => scope.slots.register({
+        name: 'conversation.user.text.node',
+        key: 'dshSideNotes',
+        priority: 50,
+      }, SentNotesUserText));
+    });
+
+    wireOptional(['conversation'], (scope) => {
+      controller.setConversation(scope.conversation);
+      const restoreSend = controller.installSendInterceptor(scope.conversation);
+      scope.effect(() => () => {
+        restoreSend();
+        controller.setConversation(null);
+      }, 'dsh-side: conversation service');
+    });
+
+    wireOptional(['uiWorkspace'], (scope) => {
+      controller.setUiWorkspace(scope.uiWorkspace);
+      scope.effect(() => () => controller.setUiWorkspace(null), 'dsh-side: workspace service');
+    });
+
+    if (typeof ctx.sidebarRight?.registerCloseHandler === 'function') {
+      ctx.effect(() => ctx.sidebarRight.registerCloseHandler(SIDE_CHAT_KIND, (_sessionId, tab) => {
+        const parsed = parseSideChatAddress(tab?.contentId);
+        if (!parsed?.sideSessionId) return;
+        if (controller.isPromotedSideChat(parsed.sideSessionId)) return;
+        void controller.discardSideChat(parsed.sideSessionId).catch(() => {});
+      }), 'dsh-side: side-chat close handler');
+    }
+
+    wireOptional(['slots', 'resources', 'sidebarRightTabs'], (scope) => {
+      scope.effect(() => scope.resources.register({
+        protocol: SIDE_CHAT_PROTOCOL,
+        async *open(resourceAddress, { signal }) {
+          const parsed = parseSideChatAddress(resourceAddress);
+          if (!parsed) throw new Error(`dsh-side: invalid side chat resource "${resourceAddress}"`);
+          if (signal?.aborted) return;
+          const reference = ctx.sessions.retain(parsed.sideSessionId, { source: 'dshSide', signal });
+          try {
+            yield { ok: true, value: { parsed, reference } };
+            await waitForAbort(signal);
+          } finally {
+            reference.release();
+          }
+        },
+      }), 'dsh-side: chat resource provider');
+
+      scope.effect(() => scope.sidebarRightTabs.register({
+        id: SIDE_CHAT_TAB_ID,
+        kind: SIDE_CHAT_KIND,
+        multiple: true,
+        keepMounted: true,
+        patterns: [`${SIDE_CHAT_ADDRESS_PREFIX}**`],
+        priority: 'extension',
+        canOpen: (address) => parseSideChatAddress(address) !== undefined,
+        title: (address) => {
+          const parsed = parseSideChatAddress(address);
+          if (!parsed) return translate('sideChat.tabTitle');
+          const bundle = controller.getBundle(parsed.sideSessionId);
+          if (bundle?.forkInfo?.title) return bundle.forkInfo.title;
+          const summary = ctx.sessions.list.getSnapshot()?.byId?.[parsed.sideSessionId];
+          return summary?.title || translate('sideChat.tabTitle');
+        },
+        guide: [{
+          id: 'side-chat',
+          order: 15,
+          title: () => translate('guide.sideChatTitle'),
+          description: () => translate('guide.sideChatDesc'),
+          icon: SideChatGuideIcon,
+        }],
+      }), 'dsh-side: side-chat tab type');
+
+      scope.effect(() => scope.sidebarRightTabs.register({
+        id: ANNOTATIONS_TAB_ID,
+        kind: ANNOTATIONS_KIND,
+        keepMounted: false,
+        priority: 'extension',
+        title: () => translate('annotations.tabTitle'),
+        guide: [{
+          id: 'annotations',
+          order: 16,
+          title: () => translate('guide.annotationsTitle'),
+          description: () => translate('guide.annotationsDesc'),
+          icon: AnnotationsGuideIcon,
+        }],
+      }), 'dsh-side: annotations tab type');
+
+      scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: SIDE_CHAT_TAB_ID,
+        locale: LOCALE_NS,
+        children: { [EMBEDDED_CONVERSATION_SLOT]: { kind: 'single', scope: 'session' } },
+      }, SideChatTab));
+
+      scope.slots.inject(EMBEDDED_CONVERSATION_SLOT, () => scope.slots.register({
+        name: EMBEDDED_CONVERSATION_SLOT,
+      }, EmbeddedConversationPanel));
+
+      scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: ANNOTATIONS_TAB_ID,
+        locale: LOCALE_NS,
+      }, AnnotationsTab));
+    });
+
+    function SuppressNativeQuote({ sessionId, inputActions }) {
+      React.useEffect(() => controller.registerInputActions(sessionId, inputActions), [sessionId, inputActions]);
+      return null;
+    }
+
+    ctx.slots.inject('conversation.chat.text-interaction', () => ctx.slots.register({
+      name: 'conversation.chat.text-interaction',
+      key: 'quote',
+      priority: -10,
+    }, SuppressNativeQuote));
+
+    ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
+      name: 'conversation.chat.node',
+      key: 'user',
+      priority: -10,
+      locale: LOCALE_NS,
+    }, EditableUserMessageNodeView));
+
+    ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+      name: 'conversation.session.header.utilities',
+      id: 'dsh-side-header-utilities',
+      order: 15,
+      locale: LOCALE_NS,
+    }, HeaderSideActions));
+
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+      name: 'conversation.input.dock',
+      id: 'dsh-side-composer-notes',
+      order: 99,
+      locale: LOCALE_NS,
+    }, ComposerNotesDock));
+
+    ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+      name: 'shell.overlay',
+      id: 'dsh-side-selection-overlay',
+      order: 40,
+      locale: LOCALE_NS,
+    }, SelectionOverlay));
+  }
+
+  return {
+    name: 'dsh-side',
+    inject: ['slots', 'locale', 'sessions', 'sidebarRight'],
+    apply,
+  };
+}

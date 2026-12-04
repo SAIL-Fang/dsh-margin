@@ -1,0 +1,70 @@
+{
+  "name": "dsh-side",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Codex-inspired sidebar forked chat, inline selection annotations, in-place message editing, and Cmd+F in-session search for DeepSeek Harness.",
+  "license": "MIT",
+  "author": "SAIL-Fang",
+  "homepage": "https://github.com/SAIL-Fang/dsh-side#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/SAIL-Fang/dsh-side.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SAIL-Fang/dsh-side/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "side-chat",
+    "annotations",
+    "codex",
+    "search"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "src",
+    "locale/*.json",
+    "docs",
+    "assets",
+    "icon.svg",
+    "LICENSE",
+    "README.md",
+    "README.zh.md"
+  ],
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-resources",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

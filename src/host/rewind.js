@@ -1,0 +1,226 @@
+import { randomUUID } from 'node:crypto';
+import { SideStoreError } from './side-store.js';
+import { extractRewoundMem0Signals, purgeRewoundMem0Entries } from './mem0-cleanup.js';
+
+export const REWIND_SOURCE_KIND = 'dsh-side-rewind';
+export const REWIND_MARKER_TEXT = '[Earlier turn edited and superseded by the following message.]';
+
+export function isRewindMarkerMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  if (message.source?.kind === REWIND_SOURCE_KIND) return true;
+  if (message.role === 'user' && Array.isArray(message.content) && message.content.length === 1) {
+    const block = message.content[0];
+    if (block?.type === 'text' && block.text === REWIND_MARKER_TEXT) return true;
+  }
+  return false;
+}
+
+export function stripRewindMarkersFromLlmOptions(options) {
+  if (!options || typeof options !== 'object' || !Array.isArray(options.messages)) return false;
+  if (!options.messages.some(isRewindMarkerMessage)) return false;
+  const filtered = options.messages.filter((msg) => !isRewindMarkerMessage(msg));
+  if (filtered.length === 0) return false;
+  options.messages = filtered;
+  return true;
+}
+
+export function computeRewindPlan(events, surfaceNodes, options = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const nodes = Array.isArray(surfaceNodes) ? surfaceNodes : [];
+  if (nodes.length === 0) {
+    throw new SideStoreError('NOTHING_TO_REWIND', 'Session has no model-visible messages to edit', 400);
+  }
+
+  const targetSeq = typeof options.targetSeq === 'number' && Number.isSafeInteger(options.targetSeq) && options.targetSeq >= 0
+    ? options.targetSeq
+    : null;
+  const targetTurn = typeof options.targetTurn === 'number' && Number.isSafeInteger(options.targetTurn) && options.targetTurn >= 0
+    ? options.targetTurn
+    : null;
+
+  // Map each event seq to its turn number as recorded by turn/start events.
+  const seqToTurn = new Map();
+  let currentTurn = 0;
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue;
+    if (ev.type === 'turn/start') {
+      const explicitTurn = typeof ev.data?.turn === 'number' && Number.isSafeInteger(ev.data.turn)
+        ? ev.data.turn
+        : currentTurn + 1;
+      currentTurn = explicitTurn;
+    }
+    if (typeof ev.seq === 'number') {
+      seqToTurn.set(ev.seq, currentTurn);
+    }
+  }
+
+  let startSeq = targetSeq;
+  if (startSeq === null || !nodes.includes(startSeq)) {
+    if (targetTurn !== null) {
+      const candidate = nodes.find((seq) => {
+        const ev = list[seq];
+        return ev?.type === 'user/message' && seqToTurn.get(seq) === targetTurn;
+      });
+      if (candidate !== undefined) startSeq = candidate;
+    }
+  }
+
+  if (startSeq === null || !nodes.includes(startSeq)) {
+    throw new SideStoreError('TARGET_NOT_FOUND', 'Target message is no longer in the active model context', 404);
+  }
+
+  const startIdx = nodes.indexOf(startSeq);
+  if (startIdx === 0 && list[startSeq]?.type === 'system/message') {
+    throw new SideStoreError('PROTECTED_SYSTEM_NODE', 'Cannot replace the initial system prompt node', 400);
+  }
+
+  const endSeq = nodes[nodes.length - 1];
+  const shadowedSeqs = nodes.slice(startIdx);
+  if (shadowedSeqs.length === 0) {
+    throw new SideStoreError('NOTHING_TO_REWIND', 'No surface nodes found to replace', 400);
+  }
+
+  const droppedTurnsSet = new Set();
+  if (targetTurn !== null && targetTurn > 0) droppedTurnsSet.add(targetTurn);
+  const startTurn = seqToTurn.get(startSeq);
+  if (typeof startTurn === 'number' && startTurn > 0) droppedTurnsSet.add(startTurn);
+  for (const ev of list) {
+    if (!ev || typeof ev.seq !== 'number' || ev.seq < startSeq) continue;
+    const t = seqToTurn.get(ev.seq);
+    if (typeof t === 'number' && t > 0) droppedTurnsSet.add(t);
+  }
+
+  return {
+    startSeq,
+    endSeq,
+    shadowedSeqs,
+    droppedTurns: [...droppedTurnsSet].sort((a, b) => a - b),
+  };
+}
+
+async function resolveTargetAgent(ctx, sessionId) {
+  const controller = typeof ctx.get === 'function' ? ctx.get('sessionController') : ctx.sessionController;
+  if (controller && typeof controller.resolveAgent === 'function') {
+    const resolved = await controller.resolveAgent(sessionId);
+    if (resolved && typeof resolved === 'object' && 'agent' in resolved && resolved.agent) {
+      return resolved.agent;
+    }
+    if (resolved && typeof resolved === 'object' && 'error' in resolved && resolved.error) {
+      throw new SideStoreError('SESSION_UNAVAILABLE', String(resolved.error.message || resolved.error), 404);
+    }
+  }
+  const agents = typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents;
+  if (agents && typeof agents.get === 'function') {
+    const live = agents.get(sessionId);
+    if (live) return live;
+  }
+  throw new SideStoreError('SESSION_UNAVAILABLE', `Unable to resolve active agent for session "${sessionId}"`, 404);
+}
+
+export async function rewindSessionInPlace(ctx, store, input = {}) {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (!sessionId) {
+    throw new SideStoreError('INVALID_SESSION_ID', 'sessionId is required', 400);
+  }
+
+  const agent = await resolveTargetAgent(ctx, sessionId);
+  const execute = async () => {
+    if (agent.running === true || agent.status === 'running') {
+      throw new SideStoreError('SESSION_BUSY', 'Please stop the running response before editing a previous message', 409);
+    }
+    const session = agent.session;
+    if (!session || !session.surface || !Array.isArray(session.surface.nodes)) {
+      throw new SideStoreError('SESSION_UNAVAILABLE', 'Session surface is unavailable', 500);
+    }
+
+    // Check for an unclosed turn tail.
+    let openDepth = 0;
+    for (const ev of session.events || []) {
+      if (ev?.type === 'turn/start') openDepth += 1;
+      else if (ev?.type === 'turn/end' && openDepth > 0) openDepth -= 1;
+    }
+    if (openDepth > 0) {
+      throw new SideStoreError('SESSION_BUSY', 'Cannot edit while a turn is still open', 409);
+    }
+
+    const plan = computeRewindPlan(session.events, session.surface.nodes, {
+      targetSeq: input.targetSeq,
+      targetTurn: input.targetTurn,
+    });
+
+    const startEventTime = typeof session.events?.[plan.startSeq]?.time === 'number'
+      ? session.events[plan.startSeq].time
+      : null;
+    const rewindNowMs = Date.now();
+    const mem0Signals = extractRewoundMem0Signals(session.events, plan.startSeq, plan.shadowedSeqs);
+
+    const appended = session.append(
+      'user/message',
+      {
+        id: `msg-${randomUUID()}`,
+        role: 'user',
+        source: { kind: REWIND_SOURCE_KIND },
+        content: [
+          {
+            type: 'text',
+            text: REWIND_MARKER_TEXT,
+          },
+        ],
+      },
+      {
+        surfaceOp: {
+          op: 'replace',
+          startSeq: plan.startSeq,
+          endSeq: plan.endSeq,
+        },
+        sourceEventSeqs: [...plan.shadowedSeqs],
+      },
+    );
+
+    if (typeof session.flush === 'function') {
+      await session.flush();
+    }
+
+    const mem0DbOpts = typeof input.mem0DbPath === 'string' ? { dbPath: input.mem0DbPath } : {};
+    const mem0Cleanup = await purgeRewoundMem0Entries({
+      sessionId,
+      startSeq: plan.startSeq,
+      startTimeMs: startEventTime,
+      endTimeMs: rewindNowMs,
+      signals: mem0Signals,
+      ...mem0DbOpts,
+    });
+
+    // Only schedule the delayed async-capture sweep when a local dsh-mem0 store actually exists.
+    if (!mem0Cleanup.skipped && startEventTime !== null && input.scheduleDelayedMem0Sweep !== false) {
+      const timer = setTimeout(() => {
+        void purgeRewoundMem0Entries({
+          sessionId,
+          startSeq: plan.startSeq,
+          startTimeMs: startEventTime,
+          endTimeMs: rewindNowMs + 10_000,
+          signals: mem0Signals,
+          ...mem0DbOpts,
+        });
+      }, 6000);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+
+    const hiddenTurns = await store.recordHiddenTurns(sessionId, plan.droppedTurns);
+    return {
+      sessionId,
+      replacementSeq: appended?.seq ?? null,
+      startSeq: plan.startSeq,
+      endSeq: plan.endSeq,
+      shadowedCount: plan.shadowedSeqs.length,
+      droppedTurns: plan.droppedTurns,
+      hiddenTurns,
+      mem0Cleanup,
+    };
+  };
+
+  if (typeof agent.runMaintenance === 'function') {
+    return agent.runMaintenance(execute);
+  }
+  return execute();
+}

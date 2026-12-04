@@ -1,0 +1,826 @@
+import {
+  ANNOTATIONS_KIND,
+  API_PATH,
+  SIDE_CHAT_KIND,
+  buildSideChatAddress,
+} from '../shared/constants.js';
+import { buildForkTitle, chooseForkStrategy } from '../shared/fork-context.js';
+import { formatAttachedAnnotationsForSend, formatBlockquote } from '../shared/review-formatter.js';
+
+const LOCAL_CACHE_PREFIX = 'dsh-side.v1.bundle.';
+const ALL_SIDE_CHAT_IDS_KEY = 'dsh-side.v1.allSideChatIds';
+
+function readAllSideChatIds() {
+  try {
+    const raw = window.localStorage.getItem(ALL_SIDE_CHAT_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return new Set(parsed.filter((x) => typeof x === 'string' && x));
+  } catch {
+    // Ignore storage errors.
+  }
+  return new Set();
+}
+
+function writeAllSideChatIds(set) {
+  try {
+    window.localStorage.setItem(ALL_SIDE_CHAT_IDS_KEY, JSON.stringify([...set]));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function readLocalBundle(sessionId) {
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_CACHE_PREFIX}${sessionId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch {
+    // Ignore storage errors.
+  }
+  return null;
+}
+
+function writeLocalBundle(sessionId, bundle) {
+  try {
+    window.localStorage.setItem(`${LOCAL_CACHE_PREFIX}${sessionId}`, JSON.stringify(bundle));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function emptyBundle(sessionId) {
+  return {
+    sessionId,
+    annotations: [],
+    parentAnnotations: [],
+    sideChats: [],
+    forkInfo: null,
+    hiddenTurns: [],
+  };
+}
+
+export function resolveActiveLocaleCode(ctx) {
+  try {
+    const snap = ctx.locale?.getLocale?.();
+    const raw = typeof snap === 'string'
+      ? snap
+      : (snap?.active || snap?.locale || snap?.language || ctx.locale?.current?.getSnapshot?.() || document?.documentElement?.lang || 'zh');
+    return String(raw).toLowerCase().startsWith('en') ? 'en' : 'zh';
+  } catch {
+    return 'zh';
+  }
+}
+
+export class SideClientController {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.conversation = typeof ctx.get === 'function' ? (ctx.get('conversation') || null) : null;
+    this.uiWorkspace = typeof ctx.get === 'function' ? (ctx.get('uiWorkspace') || null) : null;
+    this.bundles = new Map();
+    this.loading = new Set();
+    this.listeners = new Set();
+    this.forkInFlight = new Map();
+    this.inputActionsBySession = new Map();
+    this.knownSideChatIds = readAllSideChatIds();
+    this.promotedSideChatIds = new Set();
+    this.discardedSideChatIds = new Set();
+    this.globalHydrated = false;
+    this.offline = false;
+    this.lastError = '';
+    this.disposed = false;
+  }
+
+  _rememberSideChatIds(ids) {
+    let changed = false;
+    for (const id of ids || []) {
+      if (typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id) && !this.knownSideChatIds.has(id)) {
+        this.knownSideChatIds.add(id);
+        changed = true;
+      }
+    }
+    if (changed) writeAllSideChatIds(this.knownSideChatIds);
+  }
+
+  _forgetSideChatId(sideSessionId) {
+    if (!sideSessionId) return;
+    if (this.knownSideChatIds.delete(sideSessionId)) {
+      writeAllSideChatIds(this.knownSideChatIds);
+    }
+    for (const [key, bundle] of this.bundles.entries()) {
+      if (!bundle) continue;
+      const filtered = (bundle.sideChats || []).filter((item) => item.sideSessionId !== sideSessionId);
+      const nextFork = bundle.forkInfo?.sideSessionId === sideSessionId ? null : bundle.forkInfo;
+      if (filtered.length !== (bundle.sideChats || []).length || nextFork !== bundle.forkInfo) {
+        const nextBundle = { ...bundle, sideChats: filtered, forkInfo: nextFork };
+        this.bundles.set(key, nextBundle);
+        writeLocalBundle(key, nextBundle);
+      }
+    }
+  }
+
+  getAllSideChatIds() {
+    return [...this.knownSideChatIds].filter((id) => !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id));
+  }
+
+  isKnownSideChat(sideSessionId) {
+    return Boolean(sideSessionId) && this.knownSideChatIds.has(sideSessionId) && !this.discardedSideChatIds.has(sideSessionId);
+  }
+
+  isPromotedSideChat(sideSessionId) {
+    return Boolean(sideSessionId) && this.promotedSideChatIds.has(sideSessionId);
+  }
+
+  async promoteSideChat(sideSessionId) {
+    if (!sideSessionId) return;
+    this.promotedSideChatIds.add(sideSessionId);
+    this._forgetSideChatId(sideSessionId);
+    this._notify();
+    try {
+      await this._post({ action: 'sidechat.promote', sideSessionId });
+    } catch {
+      try {
+        await this._post({ action: 'sidechat.unlink', sideSessionId });
+      } catch { /* ignore */ }
+    }
+  }
+
+  async discardSideChat(sideSessionId) {
+    if (!sideSessionId || this.promotedSideChatIds.has(sideSessionId) || this.discardedSideChatIds.has(sideSessionId)) {
+      return;
+    }
+    this.discardedSideChatIds.add(sideSessionId);
+    this._forgetSideChatId(sideSessionId);
+    this._notify();
+    try {
+      await this._post({ action: 'sidechat.discard', sideSessionId });
+    } catch {
+      // Fallback when running against a pre-restart Host without sidechat.discard:
+      // archive directly via Client workspaces service + unlink from SideStore.
+      try {
+        const workspaces = typeof this.ctx.get === 'function' ? this.ctx.get('workspaces') : this.ctx.workspaces;
+        if (workspaces && typeof workspaces.archiveSession === 'function') {
+          await workspaces.archiveSession(sideSessionId, { stopActivity: true });
+        }
+      } catch { /* ignore */ }
+      try {
+        await this._post({ action: 'sidechat.unlink', sideSessionId });
+      } catch { /* ignore */ }
+    }
+  }
+
+  registerInputActions(sessionId, inputActions) {
+    if (!sessionId || !inputActions) return () => {};
+    this.inputActionsBySession.set(sessionId, inputActions);
+    return () => {
+      if (this.inputActionsBySession.get(sessionId) === inputActions) {
+        this.inputActionsBySession.delete(sessionId);
+      }
+    };
+  }
+
+  async insertQuoteIntoSession(sessionId, selectedText) {
+    const text = typeof selectedText === 'string' ? selectedText.trim() : '';
+    if (!sessionId || !text) return false;
+    const actions = this.inputActionsBySession.get(sessionId);
+    if (actions && typeof actions.insertQuote === 'function') {
+      try {
+        if (actions.insertQuote(text)) return true;
+      } catch {
+        // Fall back to draft blockquote insertion below.
+      }
+    }
+    const quoted = formatBlockquote(text);
+    if (!quoted) return false;
+    return this.injectPromptIntoSession(sessionId, `${quoted}\n\n`);
+  }
+
+  setConversation(service) {
+    this.conversation = service || null;
+    this._notify();
+  }
+
+  setUiWorkspace(service) {
+    this.uiWorkspace = service || null;
+    this._notify();
+  }
+
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  _notify() {
+    for (const listener of this.listeners) {
+      try { listener(); } catch { /* isolate listener failure */ }
+    }
+  }
+
+  getBundle(sessionId) {
+    if (!sessionId) return emptyBundle('');
+    let bundle = this.bundles.get(sessionId);
+    if (!bundle) {
+      bundle = readLocalBundle(sessionId) || emptyBundle(sessionId);
+      this.bundles.set(sessionId, bundle);
+    }
+    return bundle;
+  }
+
+  _setBundle(sessionId, bundle) {
+    if (!sessionId) return;
+    if (sessionId === '__global__' && Array.isArray(bundle?.allSideChatIds)) {
+      this.globalHydrated = true;
+      const authoritative = new Set(bundle.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
+      this.knownSideChatIds = authoritative;
+      writeAllSideChatIds(this.knownSideChatIds);
+    } else {
+      const idsToRemember = [];
+      if (Array.isArray(bundle?.allSideChatIds)) idsToRemember.push(...bundle.allSideChatIds);
+      if (Array.isArray(bundle?.sideChats)) {
+        for (const item of bundle.sideChats) {
+          if (item?.sideSessionId) idsToRemember.push(item.sideSessionId);
+        }
+      }
+      if (bundle?.forkInfo?.sideSessionId) idsToRemember.push(bundle.forkInfo.sideSessionId);
+      this._rememberSideChatIds(idsToRemember);
+    }
+    this.bundles.set(sessionId, bundle);
+    writeLocalBundle(sessionId, bundle);
+    this._notify();
+  }
+
+  async refresh(sessionId) {
+    if (!sessionId || this.disposed) return this.getBundle(sessionId);
+    if (this.loading.has(sessionId)) return this.getBundle(sessionId);
+    this.loading.add(sessionId);
+    try {
+      const res = await fetch(`.${API_PATH}?sessionId=${encodeURIComponent(sessionId)}&includeParent=1`, {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.ok && json.data) {
+          this.offline = false;
+          this._setBundle(sessionId, json.data);
+          return json.data;
+        }
+      } else {
+        this.offline = true;
+        this._notify();
+      }
+    } catch {
+      this.offline = true;
+      this._notify();
+    } finally {
+      this.loading.delete(sessionId);
+    }
+    return this.getBundle(sessionId);
+  }
+
+  async _post(payload) {
+    const res = await fetch(`.${API_PATH}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) {
+      const msg = json?.error?.message || `HTTP ${res.status}`;
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    this.offline = false;
+    return json.data;
+  }
+
+  async addAnnotation({ sessionId, selectedText, comment = '', tag, anchor }) {
+    const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+    let created;
+    try {
+      created = await this._post({
+        action: 'annotation.add',
+        sessionId,
+        selectedText,
+        comment: cleanComment,
+        tag,
+        anchor,
+      });
+    } catch (err) {
+      const isEmptyCommentLegacyReject = !cleanComment && err && err.status === 400;
+      if (!isEmptyCommentLegacyReject && err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 404) {
+        throw err;
+      }
+      if (!isEmptyCommentLegacyReject) this.offline = true;
+      const now = Date.now();
+      created = {
+        id: `ann-local-${now}-${Math.random().toString(36).slice(2, 8)}`,
+        sessionId,
+        selectedText,
+        comment: cleanComment,
+        tag: tag || 'comment',
+        status: 'open',
+        anchor: anchor || { exact: selectedText, prefix: '', suffix: '', sourceKind: 'chat', label: '' },
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    const current = this.getBundle(sessionId);
+    this._setBundle(sessionId, {
+      ...current,
+      annotations: [created, ...current.annotations.filter((item) => item.id !== created.id)],
+    });
+    return created;
+  }
+
+  async updateAnnotation({ sessionId, id, comment, tag, status }) {
+    const isLocalOnly = typeof id === 'string' && id.startsWith('ann-local-');
+    let updated;
+    if (isLocalOnly) {
+      const current = this.getBundle(sessionId);
+      const found = [...current.annotations, ...current.parentAnnotations].find((item) => item.id === id);
+      if (!found) throw new Error('Annotation not found');
+      updated = {
+        ...found,
+        ...(comment !== undefined ? { comment } : {}),
+        ...(tag !== undefined ? { tag } : {}),
+        ...(status !== undefined ? { status } : {}),
+        updatedAt: Date.now(),
+      };
+    } else {
+      try {
+        updated = await this._post({
+          action: 'annotation.update',
+          id,
+          comment,
+          tag,
+          status,
+        });
+      } catch (err) {
+        if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 404) {
+          throw err;
+        }
+        this.offline = true;
+        const current = this.getBundle(sessionId);
+        const found = [...current.annotations, ...current.parentAnnotations].find((item) => item.id === id);
+        if (!found) throw err;
+        updated = {
+          ...found,
+          ...(comment !== undefined ? { comment } : {}),
+          ...(tag !== undefined ? { tag } : {}),
+          ...(status !== undefined ? { status } : {}),
+          updatedAt: Date.now(),
+        };
+      }
+    }
+    this._patchAnnotationLocally(sessionId, updated);
+    return updated;
+  }
+
+  async toggleAnnotationStatus({ sessionId, id }) {
+    const current = this.getBundle(sessionId);
+    const found = [...current.annotations, ...current.parentAnnotations].find((item) => item.id === id);
+    const nextStatus = found?.status === 'resolved' ? 'open' : 'resolved';
+    return this.updateAnnotation({ sessionId, id, status: nextStatus });
+  }
+
+  async deleteAnnotation({ sessionId, id }) {
+    const isLocalOnly = typeof id === 'string' && id.startsWith('ann-local-');
+    if (!isLocalOnly) {
+      try {
+        await this._post({ action: 'annotation.delete', id });
+      } catch (err) {
+        if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 404) {
+          throw err;
+        }
+        this.offline = true;
+      }
+    }
+    const current = this.getBundle(sessionId);
+    this._setBundle(sessionId, {
+      ...current,
+      annotations: current.annotations.filter((item) => item.id !== id),
+      parentAnnotations: current.parentAnnotations.filter((item) => item.id !== id),
+    });
+  }
+
+  _patchAnnotationLocally(sessionId, updated) {
+    const targetSid = updated.sessionId || sessionId;
+    const current = this.getBundle(targetSid);
+    this._setBundle(targetSid, {
+      ...current,
+      annotations: current.annotations.map((item) => (item.id === updated.id ? updated : item)),
+    });
+    if (sessionId && sessionId !== targetSid) {
+      const viewBundle = this.getBundle(sessionId);
+      this._setBundle(sessionId, {
+        ...viewBundle,
+        parentAnnotations: viewBundle.parentAnnotations.map((item) => (item.id === updated.id ? updated : item)),
+      });
+    }
+  }
+
+  async linkSideChat(record) {
+    let saved;
+    try {
+      saved = await this._post({ action: 'sidechat.link', ...record });
+    } catch {
+      this.offline = true;
+      const now = Date.now();
+      saved = { ...record, createdAt: now, updatedAt: now };
+    }
+    const parentBundle = this.getBundle(saved.parentSessionId);
+    const mergedSideChats = [saved, ...parentBundle.sideChats.filter((item) => item.sideSessionId !== saved.sideSessionId)];
+    this._setBundle(saved.parentSessionId, {
+      ...parentBundle,
+      sideChats: mergedSideChats,
+    });
+    const childBundle = this.getBundle(saved.sideSessionId);
+    this._setBundle(saved.sideSessionId, {
+      ...childBundle,
+      forkInfo: saved,
+      sideChats: mergedSideChats,
+    });
+    return saved;
+  }
+
+  listLiveSideChats(parentSessionId) {
+    const bundle = this.getBundle(parentSessionId);
+    const listSnap = this.ctx.sessions?.list?.getSnapshot?.();
+    const byId = listSnap?.byId;
+    if (!byId || Object.keys(byId).length === 0) return bundle.sideChats;
+    return bundle.sideChats.filter((item) => {
+      const summary = byId[item.sideSessionId];
+      if (!summary) return false;
+      if (summary.archived === true || summary.removed === true) return false;
+      return true;
+    });
+  }
+
+  async injectPromptIntoSession(sessionId, promptText) {
+    const text = typeof promptText === 'string' ? promptText.trim() : '';
+    if (!sessionId || !text) return false;
+    const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+    const inputResolver = convService?.input;
+    if (!inputResolver || typeof inputResolver.requestDraftInitialization !== 'function') {
+      return false;
+    }
+
+    const tryDraftInit = (binding) => {
+      const result = inputResolver.requestDraftInitialization(binding, {
+        prompt: text,
+        whenDraftExists: 'append',
+      });
+      try {
+        if (binding.ctx && typeof inputResolver.for === 'function') {
+          inputResolver.for(binding.ctx).focus();
+        }
+      } catch {
+        // Focus is best-effort.
+      }
+      return result !== 'blocked';
+    };
+
+    const existing = this.ctx.sessions.binding(sessionId);
+    if (existing) {
+      if (tryDraftInit(existing)) return true;
+    }
+
+    if (typeof this.ctx.sessions.using === 'function') {
+      try {
+        return await this.ctx.sessions.using(
+          sessionId,
+          { source: 'dshSide' },
+          async (reference) => {
+            const binding = await reference.ready;
+            return tryDraftInit(binding);
+          },
+        );
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async forkAndOpenSideChat(mainSessionId, options = {}) {
+    if (!mainSessionId) throw new Error('No active session to fork');
+    const inFlightKey = `${mainSessionId}:${options.forceNew ? 'new' : 'reuse'}`;
+    if (this.forkInFlight.has(inFlightKey)) {
+      return this.forkInFlight.get(inFlightKey);
+    }
+
+    const work = this._doForkAndOpenSideChat(mainSessionId, options);
+    this.forkInFlight.set(inFlightKey, work);
+    try {
+      return await work;
+    } finally {
+      this.forkInFlight.delete(inFlightKey);
+    }
+  }
+
+  async _doForkAndOpenSideChat(mainSessionId, options = {}) {
+    const lang = resolveActiveLocaleCode(this.ctx);
+    const listSnap = this.ctx.sessions.list.getSnapshot();
+    const parentSummary = listSnap?.byId?.[mainSessionId];
+    const parentBinding = this.ctx.sessions.binding(mainSessionId);
+    const eventWindow = parentBinding?.eventSource?.getSnapshot?.();
+    const loadedEntries = eventWindow?.entries ?? [];
+    const hasUnloadedHistory = Boolean(eventWindow?.hasMore);
+    const strategy = chooseForkStrategy(loadedEntries);
+
+    let sideSessionId = null;
+    let actualForkMode = strategy.mode;
+    let actualForkAtSeq = strategy.atSeq ?? null;
+    let inheritedEventCount = hasUnloadedHistory ? 0 : strategy.inheritedEventCount;
+    let inheritedTurnCount = hasUnloadedHistory ? 0 : strategy.inheritedTurnCount;
+
+    const createBlankFallback = () => this.ctx.sessions.create({
+      ...(parentSummary?.workspaceId ? { workspaceId: parentSummary.workspaceId } : {}),
+      ...(parentSummary?.cwd ? { cwd: parentSummary.cwd } : {}),
+      ...(parentSummary?.agentPreset ? { agentPreset: parentSummary.agentPreset } : {}),
+    });
+
+    if (strategy.mode !== 'fresh-blank') {
+      try {
+        sideSessionId = await this.ctx.sessions.fork({
+          sessionId: mainSessionId,
+          ...(strategy.atSeq === undefined ? {} : { atSeq: strategy.atSeq }),
+          increaseTitle: false,
+        });
+        if (strategy.summary.lastCompletedBoundary >= 0 && actualForkAtSeq === null) {
+          actualForkAtSeq = strategy.summary.lastCompletedBoundary;
+        }
+      } catch (forkError) {
+        const msg = String(forkError?.message || forkError || '');
+        const isForkUnavailable = msg.includes('fork-unavailable') || msg.includes('no completed turn');
+        if (isForkUnavailable && strategy.atSeq === undefined && strategy.summary.lastDurableSeq >= 0) {
+          sideSessionId = await this.ctx.sessions.fork({
+            sessionId: mainSessionId,
+            atSeq: strategy.summary.lastDurableSeq,
+            increaseTitle: false,
+          });
+          actualForkMode = 'open-turn';
+          actualForkAtSeq = strategy.summary.lastDurableSeq;
+          inheritedEventCount = strategy.summary.lastDurableSeq + 1;
+        } else if (isForkUnavailable) {
+          sideSessionId = await createBlankFallback();
+          actualForkMode = 'fresh-blank';
+          actualForkAtSeq = null;
+          inheritedEventCount = 0;
+          inheritedTurnCount = 0;
+        } else {
+          throw forkError;
+        }
+      }
+    } else {
+      try {
+        sideSessionId = await this.ctx.sessions.fork({
+          sessionId: mainSessionId,
+          increaseTitle: false,
+        });
+        actualForkMode = 'completed-turn';
+      } catch {
+        sideSessionId = await createBlankFallback();
+        actualForkMode = 'fresh-blank';
+      }
+    }
+
+    const existingSideChats = this.getBundle(mainSessionId).sideChats;
+    const title = buildForkTitle(parentSummary?.title, existingSideChats.length, lang);
+    // Remember immediately so the left workspace sidebar hides the side chat before the next paint.
+    this._rememberSideChatIds([sideSessionId]);
+    this._notify();
+
+    const record = await this.linkSideChat({
+      sideSessionId,
+      parentSessionId: mainSessionId,
+      parentTitle: parentSummary?.title || '',
+      title,
+      forkAtSeq: actualForkAtSeq,
+      inheritedEventCount,
+      inheritedTurnCount,
+      forkMode: actualForkMode,
+      snippet: options.snippet || '',
+      annotationId: options.annotationId || null,
+      cwd: parentSummary?.cwd || '',
+    });
+
+    const address = buildSideChatAddress({
+      sideSessionId,
+      parentSessionId: mainSessionId,
+      forkAtSeq: actualForkAtSeq,
+    });
+    this.ctx.sidebarRight.openResource(address, {
+      kind: SIDE_CHAT_KIND,
+      ...(options.replaceTab ? { replaceTab: options.replaceTab } : {}),
+    });
+
+    let injected = true;
+    if (options.attachSnippet && options.attachSnippet.text) {
+      await this.addAnnotation({
+        sessionId: sideSessionId,
+        selectedText: options.attachSnippet.text,
+        comment: '',
+        tag: 'comment',
+        anchor: options.attachSnippet.anchor,
+      });
+    } else if (options.initialPrompt) {
+      injected = await this.injectPromptIntoSession(sideSessionId, options.initialPrompt);
+    }
+
+    return { record, injected };
+  }
+
+  async openOrForkSideChat(mainSessionId, options = {}) {
+    if (!mainSessionId) throw new Error('No active session');
+    await this.refresh(mainSessionId);
+    const liveSideChats = this.listLiveSideChats(mainSessionId);
+    const preferred = options.preferredSideSessionId
+      ? liveSideChats.find((item) => item.sideSessionId === options.preferredSideSessionId)
+      : liveSideChats[0];
+
+    if (preferred && !options.forceNew) {
+      const address = buildSideChatAddress({
+        sideSessionId: preferred.sideSessionId,
+        parentSessionId: mainSessionId,
+        forkAtSeq: preferred.forkAtSeq,
+      });
+      this.ctx.sidebarRight.openResource(address, { kind: SIDE_CHAT_KIND });
+      let injected = true;
+      if (options.attachSnippet && options.attachSnippet.text) {
+        await this.addAnnotation({
+          sessionId: preferred.sideSessionId,
+          selectedText: options.attachSnippet.text,
+          comment: '',
+          tag: 'comment',
+          anchor: options.attachSnippet.anchor,
+        });
+      } else if (options.initialPrompt) {
+        injected = await this.injectPromptIntoSession(preferred.sideSessionId, options.initialPrompt);
+      }
+      return { record: preferred, injected };
+    }
+    return this.forkAndOpenSideChat(mainSessionId, options);
+  }
+
+  getPendingComposerAnnotations(sessionId) {
+    if (!sessionId) return [];
+    const bundle = this.getBundle(sessionId);
+    return (bundle.annotations || [])
+      .filter((item) => item && (item.status || 'open') === 'open')
+      .slice()
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  async clearPendingComposerAnnotations(sessionId) {
+    const pending = this.getPendingComposerAnnotations(sessionId);
+    await Promise.all(
+      pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
+    );
+  }
+
+  async sendPendingAnnotationsNow(sessionId) {
+    const pending = this.getPendingComposerAnnotations(sessionId);
+    if (!sessionId || pending.length === 0) return false;
+    const lang = resolveActiveLocaleCode(this.ctx);
+    const payload = formatAttachedAnnotationsForSend(pending, '', { locale: lang });
+    const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+    const binding = this.ctx.sessions?.binding?.(sessionId);
+    if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+      const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
+      const outcome = await orig(binding.session, payload, [], 'queue');
+      if (outcome && outcome.kind === 'success') {
+        await Promise.all(
+          pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
+        );
+        return true;
+      }
+      return false;
+    }
+    if (binding?.session && typeof binding.session.prompt === 'function') {
+      const res = await binding.session.prompt([{ type: 'text', text: payload }], 'queue');
+      if (res && res.ok) {
+        await Promise.all(
+          pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  installSendInterceptor(conversationService) {
+    if (!conversationService || typeof conversationService.sendSession !== 'function') {
+      return () => {};
+    }
+    const original = conversationService.sendSession.bind(conversationService);
+    const controller = this;
+    const wrapped = async function wrappedSendSession(session, text, attachmentIds, mode, signal, accept) {
+      const sid = session?.sessionId;
+      const pending = sid ? controller.getPendingComposerAnnotations(sid) : [];
+      if (pending.length === 0) {
+        return original(session, text, attachmentIds, mode, signal, accept);
+      }
+      const lang = resolveActiveLocaleCode(controller.ctx);
+      const enrichedText = formatAttachedAnnotationsForSend(pending, text, { locale: lang });
+      let markedSent = false;
+      const markSentOnce = () => {
+        if (markedSent) return;
+        markedSent = true;
+        void Promise.all(
+          pending.map((item) => controller.updateAnnotation({ sessionId: sid, id: item.id, status: 'resolved' }).catch(() => null)),
+        );
+      };
+      const wrappedAccept = () => {
+        markSentOnce();
+        accept?.();
+      };
+      const outcome = await original(session, enrichedText, attachmentIds, mode, signal, wrappedAccept);
+      if (outcome && outcome.kind === 'success') {
+        markSentOnce();
+      }
+      return outcome;
+    };
+    conversationService.__dshSideOriginalSendSession = original;
+    conversationService.sendSession = wrapped;
+    return () => {
+      if (conversationService.sendSession === wrapped) {
+        conversationService.sendSession = original;
+      }
+      if (conversationService.__dshSideOriginalSendSession === original) {
+        delete conversationService.__dshSideOriginalSendSession;
+      }
+    };
+  }
+
+  getHiddenTurns(sessionId) {
+    if (!sessionId) return [];
+    const bundle = this.getBundle(sessionId);
+    return Array.isArray(bundle.hiddenTurns) ? bundle.hiddenTurns : [];
+  }
+
+  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText }) {
+    const trimmed = typeof newText === 'string' ? newText.trim() : '';
+    if (!sessionId || !trimmed) {
+      throw new Error('Message text must not be empty');
+    }
+    let result;
+    try {
+      result = await this._post({
+        action: 'session.rewind',
+        sessionId,
+        ...(typeof targetSeq === 'number' ? { targetSeq } : {}),
+        ...(typeof targetTurn === 'number' ? { targetTurn } : {}),
+      });
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('Unsupported action') || msg.includes('UNKNOWN_ACTION')) {
+        const restartErr = new Error('RESTART_REQUIRED');
+        restartErr.code = 'RESTART_REQUIRED';
+        throw restartErr;
+      }
+      throw err;
+    }
+
+    const current = this.getBundle(sessionId);
+    const mergedHidden = Array.isArray(result?.hiddenTurns)
+      ? result.hiddenTurns
+      : [...new Set([...(current.hiddenTurns || []), ...(typeof targetTurn === 'number' ? [targetTurn] : [])])];
+    this._setBundle(sessionId, {
+      ...current,
+      hiddenTurns: mergedHidden,
+    });
+
+    const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+    const binding = this.ctx.sessions?.binding?.(sessionId);
+    if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+      const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
+      const outcome = await orig(binding.session, trimmed, [], 'queue');
+      if (outcome && outcome.kind === 'error') {
+        throw new Error('Failed to send edited message');
+      }
+      return result;
+    }
+    if (binding?.session && typeof binding.session.prompt === 'function') {
+      const promptRes = await binding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
+      if (!promptRes?.ok) {
+        throw new Error(promptRes?.error?.message || 'Failed to send edited message');
+      }
+      return result;
+    }
+    throw new Error('Session binding unavailable');
+  }
+
+  openAnnotationsTab() {
+    this.ctx.sidebarRight.openTab(ANNOTATIONS_KIND);
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.listeners.clear();
+  }
+}

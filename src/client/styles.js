@@ -1180,9 +1180,62 @@ export const DSH_SIDE_STYLES = `
 
 .dsh-side-user-editor-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 6px 8px;
+}
+
+.dsh-side-user-editor-hint,
+.dsh-side-user-skill-status {
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dsh-side-user-editor-hint {
+  flex: 1 1 10rem;
+}
+
+.dsh-side-user-editor-actions {
+  display: flex;
   gap: 8px;
+}
+
+.dsh-side-user-skill-list {
+  position: relative;
+  min-width: 0;
+  max-height: min(8.5rem, 24vh);
+  padding: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));
+  border-radius: 8px;
+}
+
+.dsh-side-user-skill-option {
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--dsw-alias-label-primary, inherit);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.dsh-side-user-skill-option[aria-selected='true'] {
+  background: var(--dsw-alias-state-business-subtle, var(--dsw-alias-interactive-bg-hover));
+  font-weight: 600;
+}
+
+.dsh-side-user-skill-description {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 12px;
+  font-weight: 400;
 }
 
 /* Cmd+F / Ctrl+F in-session find bar */

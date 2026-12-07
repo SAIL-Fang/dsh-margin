@@ -23,6 +23,7 @@ const ORDERED_MODULES = [
   'src/client/header-actions.js',
   'src/client/composer-dock.js',
   'src/client/sent-notes-node.js',
+  'src/client/edit-skill-picker.js',
   'src/client/editable-user-node.js',
   'src/client/main.js',
 ];

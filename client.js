@@ -689,6 +689,12 @@ window.__ModuleLoader__.load({
         'edit.sending': '重发中…',
         'edit.cancel': '取消',
         'edit.placeholder': '改写这条消息… (⌘/Ctrl + Enter 发送)',
+        'edit.messageLabel': '消息内容',
+        'edit.skillHint': '在开头或空格后输入 / 查找技能，按 Enter 插入',
+        'edit.skillList': '匹配的技能',
+        'edit.skillLoading': '正在加载技能…',
+        'edit.skillEmpty': '没有匹配的技能',
+        'edit.skillError': '暂时无法加载技能，仍可保存并重发。',
         'edit.busyError': '请先停止当前正在生成的回复后再编辑',
         'edit.restartRequired': '原会话改写后端尚未加载，请先重启一次 DeepSeek Harness 桌面端生效',
         'find.placeholder': '在当前会话中搜索… (按 Enter 查找)',
@@ -785,6 +791,12 @@ window.__ModuleLoader__.load({
         'edit.sending': 'Resending…',
         'edit.cancel': 'Cancel',
         'edit.placeholder': 'Edit this message… (⌘/Ctrl + Enter to send)',
+        'edit.messageLabel': 'Message text',
+        'edit.skillHint': 'Type / at the start or after a space to find a skill. Press Enter to insert.',
+        'edit.skillList': 'Matching skills',
+        'edit.skillLoading': 'Loading skills…',
+        'edit.skillEmpty': 'No matching skills',
+        'edit.skillError': 'Skills could not be loaded. You can still save and resend.',
         'edit.busyError': 'Stop the running response before editing a previous message',
         'edit.restartRequired': 'Restart DeepSeek Harness Desktop once to activate the in-place edit backend',
         'find.placeholder': 'Find in conversation… (Enter)',
@@ -2036,9 +2048,62 @@ window.__ModuleLoader__.load({
 
     .dsh-side-user-editor-footer {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: flex-end;
+      gap: 6px 8px;
+    }
+
+    .dsh-side-user-editor-hint,
+    .dsh-side-user-skill-status {
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .dsh-side-user-editor-hint {
+      flex: 1 1 10rem;
+    }
+
+    .dsh-side-user-editor-actions {
+      display: flex;
       gap: 8px;
+    }
+
+    .dsh-side-user-skill-list {
+      position: relative;
+      min-width: 0;
+      max-height: min(8.5rem, 24vh);
+      padding: 2px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      border: 1px solid var(--dsw-alias-border-l2, var(--dsw-alias-border-l3));
+      border-radius: 8px;
+    }
+
+    .dsh-side-user-skill-option {
+      padding: 4px 8px;
+      border-radius: 6px;
+      color: var(--dsw-alias-label-primary, inherit);
+      font-size: 13px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+
+    .dsh-side-user-skill-option[aria-selected='true'] {
+      background: var(--dsw-alias-state-business-subtle, var(--dsw-alias-interactive-bg-hover));
+      font-weight: 600;
+    }
+
+    .dsh-side-user-skill-description {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-size: 12px;
+      font-weight: 400;
     }
 
     /* Cmd+F / Ctrl+F in-session find bar */
@@ -5421,6 +5486,125 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // ---- src/client/edit-skill-picker.js ----
+    // DSH invokes a skill from the literal whitespace-bounded /name in user text.
+    // Keep completion local to the edit draft; the session's inputTriggers.pick()
+    // would insert into the *main* composer instead.
+    function editSkillHit(text, caret, end) {
+      if (caret !== end || caret == null) return null;
+      // An opening bracket or Chinese punctuation is also a convenient place to
+      // start a token. On pick we supply the whitespace the Host needs there.
+      const match = /(?:^|[\s([{（【「“，。、：；！？])\/([a-z0-9-]*)$/i.exec(text.slice(0, caret));
+      if (!match || /^\S*\//.test(text.slice(caret))) return null;
+      return { start: caret - match[1].length - 1, caret, query: match[1] };
+    }
+
+    function sameEditSkillHit(a, b) {
+      return a && b && a.start === b.start && a.caret === b.caret && a.query === b.query;
+    }
+
+    function rankedEditSkills(catalog, query) {
+      const needle = query.toLowerCase();
+      const prefixes = [], others = [];
+      for (const skill of catalog) {
+        const name = skill.name.toLowerCase();
+        if (name.startsWith(needle)) prefixes.push(skill);
+        else {
+          let i = 0;
+          for (const ch of name) if (ch === needle[i]) i++;
+          if (i === needle.length) others.push(skill);
+        }
+      }
+      return prefixes.concat(others);
+    }
+
+    const CLOSED_EDIT_SKILLS = { status: 'closed', items: [], index: 0 };
+
+    // Decide which gestures belong to this editor. In particular, don't let a
+    // quick Enter erase the active token with a newline while its list is loading.
+    function editSkillKeyAction(event, menu, composing) {
+      if (composing || event.isComposing || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return;
+      const { key, ctrlKey, metaKey, shiftKey, altKey } = event;
+      if (key === 'Enter' && (ctrlKey || metaKey) && !shiftKey && !altKey && !(ctrlKey && metaKey)) return 'save';
+      if (ctrlKey || metaKey || shiftKey || altKey) return;
+      if (key === 'Escape') return menu.status !== 'closed' ? 'dismiss' : event.repeat ? 'wait' : 'cancel';
+      if (key === 'Enter' && menu.status === 'loading') return 'wait';
+      if (menu.status !== 'ready' || !menu.items.length) return;
+      if (key === 'ArrowUp') return 'previous';
+      if (key === 'ArrowDown') return 'next';
+      if (key === 'Enter' || key === 'Tab') return 'pick';
+    }
+
+    // One instance per open editor: one lazy directory lookup, local filtering on
+    // keystrokes, and no history-row or cross-session cache to invalidate.
+    function createEditSkillPicker(ctx, sessionId, publish) {
+      const lifetime = new AbortController();
+      let state = CLOSED_EDIT_SKILLS;
+      let hit = null, catalog = null, pending = null;
+
+      function show(next) {
+        if (lifetime.signal.aborted || state === next) return;
+        state = next;
+        publish(next);
+      }
+      function showMatches() {
+        show({ status: 'ready', items: rankedEditSkills(catalog, hit.query), index: 0 });
+      }
+      async function list() {
+        if (ctx.sessions?.subagentAddress?.(sessionId) != null) return [];
+        const skills = typeof ctx.get === 'function' ? ctx.get('remote.skills') : ctx.remote?.skills;
+        if (typeof skills?.list !== 'function') throw new Error('Skill catalog unavailable');
+        const result = await skills.list({ sessionId }, lifetime.signal);
+        if (!result?.ok || !Array.isArray(result.value?.skills)) throw new Error('Skill catalog unavailable');
+        return result.value.skills.filter(skill => typeof skill?.name === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.name));
+      }
+      function dismiss() {
+        // Keep the hit: re-tracking the same caret must not undo Escape or blur.
+        show(CLOSED_EDIT_SKILLS);
+      }
+      function highlight(index) {
+        if (state.status === 'ready' && state.items[index] && index !== state.index) show({ ...state, index });
+      }
+      return {
+        track(text, caret, end) {
+          if (lifetime.signal.aborted) return;
+          const next = editSkillHit(text, caret, end);
+          if (sameEditSkillHit(next, hit)) return pending;
+          hit = next;
+          if (!hit) return show(CLOSED_EDIT_SKILLS);
+          if (catalog) return showMatches();
+          if (state.status !== 'loading') show({ status: 'loading', items: [], index: 0 });
+          pending ??= list().then(items => {
+            catalog = items;
+            // Use the latest caret/query, not the one that started the RPC.
+            if (state.status !== 'closed') showMatches();
+          }, () => {
+            if (state.status !== 'closed') show({ status: 'error', items: [], index: 0 });
+          }).finally(() => { pending = null; });
+          return pending;
+        },
+        highlight,
+        move(delta) {
+          const n = state.items.length;
+          if (n) highlight((state.index + delta + n) % n);
+        },
+        pick(index, text, caret, end) {
+          if (lifetime.signal.aborted || state.status !== 'ready' || !state.items[index]
+              || !sameEditSkillHit(hit, editSkillHit(text, caret, end))) return null;
+          const before = text.slice(0, hit.start);
+          const after = text.slice(caret);
+          const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+          const token = `${leadingSpace}/${state.items[index].name}`;
+          // Leave one space to type into, even immediately before a newline.
+          const suffix = after.startsWith(' ') ? after : ` ${after}`;
+          dismiss();
+          return { text: before + token + suffix, caret: before.length + token.length + 1 };
+        },
+        dismiss,
+        dispose() { lifetime.abort(); },
+      };
+    }
+
     // ---- src/client/editable-user-node.js ----
     function extractContentParts(content) {
       const texts = [];
@@ -5460,6 +5644,157 @@ window.__ModuleLoader__.load({
     function createEditableUserMessageNodeView(React, { ctx, controller, translate }) {
       const h = React.createElement;
 
+      function SkillEditorTextarea({ sessionId, draft, onChange, onCancel, onSave, disabled, canSave, error }) {
+        const textareaRef = React.useRef(null);
+        const listRef = React.useRef(null);
+        const pickerRef = React.useRef(null);
+        const composing = React.useRef(false);
+        const lastSelection = React.useRef(null);
+        const pendingCaret = React.useRef(null);
+        const [menu, setMenu] = React.useState({ status: 'closed', items: [], index: 0 });
+        const listId = `dsh-side-edit-skills-${React.useId()}`;
+        const hintId = `${listId}-hint`;
+        const hasOptions = menu.status === 'ready' && menu.items.length > 0;
+
+        function placeCaret(el, caret) {
+          // Focus/selection changes made by the editor itself must not open suggestions.
+          lastSelection.current = { text: el.value, start: caret, end: caret };
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(caret, caret);
+        }
+
+        React.useLayoutEffect(() => {
+          const picker = createEditSkillPicker(ctx, sessionId, setMenu);
+          pickerRef.current = picker;
+          const el = textareaRef.current;
+          placeCaret(el, el.value.length);
+          return () => {
+            picker.dispose();
+            pickerRef.current = null;
+          };
+        }, [sessionId]);
+
+        React.useLayoutEffect(() => {
+          // Wait for React to commit the picked text before restoring its insertion point.
+          if (pendingCaret.current !== null) {
+            placeCaret(textareaRef.current, pendingCaret.current);
+            pendingCaret.current = null;
+          }
+        }, [draft, menu.status]);
+
+        React.useLayoutEffect(() => {
+          const list = listRef.current;
+          const row = list?.children[menu.index];
+          if (!row) return;
+          // Scroll only this list, never the conversation containing it.
+          const top = row.offsetTop;
+          const bottom = top + row.offsetHeight;
+          if (top < list.scrollTop) list.scrollTop = top;
+          else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        }, [menu.items, menu.index]);
+
+        function trackSelection(el) {
+          if (disabled || composing.current || !el.matches(':focus')) return;
+          const { value: text, selectionStart: start, selectionEnd: end } = el;
+          const last = lastSelection.current;
+          if (last && last.text === text && last.start === start && last.end === end) return;
+          lastSelection.current = { text, start, end };
+          pickerRef.current?.track(text, start, end);
+        }
+
+        function pick(index) {
+          const el = textareaRef.current;
+          if (!el || disabled || composing.current) return false;
+          const result = pickerRef.current?.pick(index, el.value, el.selectionStart, el.selectionEnd);
+          if (!result) return false;
+          pendingCaret.current = result.caret;
+          onChange(result.text);
+          return true;
+        }
+
+        function save() {
+          if (disabled || composing.current || !canSave) return;
+          pickerRef.current?.dismiss();
+          void onSave();
+        }
+
+        function handleKeyDown(e) {
+          if (disabled) return;
+          switch (editSkillKeyAction(e, menu, composing.current)) {
+            case 'save': save(); break;
+            case 'cancel': onCancel(); break;
+            case 'dismiss': pickerRef.current?.dismiss(); break;
+            case 'previous': pickerRef.current?.move(-1); break;
+            case 'next': pickerRef.current?.move(1); break;
+            case 'pick': if (!pick(menu.index)) return; break;
+            case 'wait': break;
+            default: return; // Keep native text editing, including Shift+Enter.
+          }
+          e.preventDefault();
+          e.stopPropagation();
+        }
+
+        const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
+          : menu.status === 'error' ? 'edit.skillError'
+            : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
+
+        return h('div', { className: 'dsh-side-user-editor' },
+          h('textarea', {
+            ref: textareaRef,
+            className: 'dsh-side-user-editor-textarea',
+            value: draft,
+            readOnly: disabled,
+            placeholder: translate('edit.placeholder'),
+            rows: Math.min(10, Math.max(2, draft.split('\n').length)),
+            'aria-label': translate('edit.messageLabel'),
+            'aria-autocomplete': 'list',
+            'aria-haspopup': 'listbox',
+            'aria-controls': hasOptions ? listId : undefined,
+            'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
+            'aria-describedby': hintId,
+            onChange: (e) => {
+              onChange(e.currentTarget.value);
+              trackSelection(e.currentTarget);
+            },
+            onSelect: (e) => trackSelection(e.currentTarget),
+            onCompositionStart: () => {
+              composing.current = true;
+              pickerRef.current?.dismiss();
+            },
+            onCompositionEnd: (e) => {
+              composing.current = false;
+              trackSelection(e.currentTarget);
+            },
+            onBlur: () => pickerRef.current?.dismiss(),
+            onKeyDown: handleKeyDown,
+          }),
+          error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
+          h('div', { className: 'dsh-side-user-editor-footer' },
+            h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint')),
+            h('div', { className: 'dsh-side-user-editor-actions' },
+              h('button', {
+                type: 'button', className: 'dsh-side-btn', disabled, onClick: onCancel,
+              }, translate('edit.cancel')),
+              h('button', {
+                type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
+                disabled: disabled || !canSave, onClick: save,
+              }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
+          statusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(statusKey)) : null,
+          hasOptions ? h('div', {
+            ref: listRef, id: listId, className: 'dsh-side-user-skill-list',
+            role: 'listbox', 'aria-label': translate('edit.skillList'),
+          }, menu.items.map((item, index) => h('div', {
+            key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
+            role: 'option', 'aria-selected': index === menu.index,
+            onMouseMove: () => { if (index !== menu.index) pickerRef.current?.highlight(index); },
+            // Keep the textarea's focus and live selection through the ensuing click.
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => pick(index),
+          }, `/${item.name}`, item.description ? h('span', {
+            className: 'dsh-side-user-skill-description', title: item.description,
+          }, item.description) : null))) : null);
+      }
+
       return React.memo(function EditableUserMessageNodeView({
         sessionId, node, renderFactorySlot, loadImage, useSession, useChat,
       }) {
@@ -5490,7 +5825,13 @@ window.__ModuleLoader__.load({
         const [busy, setBusy] = React.useState(false);
         const [error, setError] = React.useState('');
         const [copied, setCopied] = React.useState(false);
-        const textareaRef = React.useRef(null);
+        const restoreEditFocus = React.useRef(false);
+        const editButtonRef = React.useCallback(button => {
+          if (button && restoreEditFocus.current) {
+            restoreEditFocus.current = false;
+            button.focus({ preventScroll: true });
+          }
+        }, []);
 
         const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
         const prepared = React.useMemo(() => ({
@@ -5504,14 +5845,6 @@ window.__ModuleLoader__.load({
           ...(data.referenceLabels === undefined ? {} : { sessionLabels: data.referenceLabels }),
           ...(data.skillNames === undefined ? {} : { skillNames: data.skillNames }),
         }), [data.referenceLabels, data.skillNames]);
-
-        React.useEffect(() => {
-          if (editing && textareaRef.current) {
-            const el = textareaRef.current;
-            el.focus();
-            el.setSelectionRange(el.value.length, el.value.length);
-          }
-        }, [editing]);
 
         const startEditing = () => {
           if (running) {
@@ -5532,6 +5865,7 @@ window.__ModuleLoader__.load({
         };
 
         const handleCancel = () => {
+          restoreEditFocus.current = true;
           setEditing(false);
           setError('');
         };
@@ -5581,42 +5915,17 @@ window.__ModuleLoader__.load({
 
         if (editing) {
           return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
-            h('div', { className: 'dsh-side-user-editor' },
-              h('textarea', {
-                ref: textareaRef,
-                className: 'dsh-side-user-editor-textarea',
-                value: draft,
-                placeholder: translate('edit.placeholder'),
-                rows: Math.min(10, Math.max(2, draft.split('\n').length)),
-                onChange: (e) => {
-                  setDraft(e.target.value);
-                  if (error) setError('');
-                },
-                onKeyDown: (e) => {
-                  if (e.isComposing || e.nativeEvent?.isComposing) return;
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleSaveAndSend();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    handleCancel();
-                  }
-                },
-              }),
-              error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
-              h('div', { className: 'dsh-side-user-editor-footer' },
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-side-btn',
-                  disabled: busy,
-                  onClick: handleCancel,
-                }, translate('edit.cancel')),
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-side-btn dsh-side-btn--primary',
-                  disabled: busy || (!draft.trim() && !preservedPrefix),
-                  onClick: () => { void handleSaveAndSend(); },
-                }, busy ? translate('edit.sending') : translate('edit.saveAndSend')))));
+            h(SkillEditorTextarea, {
+              key: sessionId, sessionId, draft, error,
+              disabled: busy,
+              canSave: Boolean(draft.trim() || preservedPrefix),
+              onChange: (text) => {
+                setDraft(text);
+                if (error) setError('');
+              },
+              onCancel: handleCancel,
+              onSave: handleSaveAndSend,
+            }));
         }
 
         return h('div', { className: 'dsh-side-user-row' },
@@ -5644,6 +5953,7 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5' }))),
             !readOnly && isLatestUserTurn && parts.text
               ? h('button', {
+                ref: editButtonRef,
                 type: 'button',
                 className: 'dsh-side-user-action-btn',
                 title: running ? translate('edit.busyError') : translate('edit.button'),

@@ -20,6 +20,7 @@ English | [中文](README.zh.md)
 
 3. **In-Place Edit & Rewind for the Latest User Message**
    - Hover the latest user message to edit and resend it in place without creating a duplicate session.
+   - Type `/` at the start of the edit or after a space to list this session’s skills. Type to filter, then click a skill or use the arrow keys and `Enter` to insert it. You can add more than one. Only **Save & resend** or `Cmd/Ctrl+Enter` sends the edit.
    - Uses a V4-compliant `user/message` `surfaceOp: replace` event on the same session, strips internal rewind markers from `llm/stream` so edits stay invisible to the model, and optionally purges rewound entries from local `dsh-mem0` SQLite storage when present (skipped cleanly when Mem0 is not installed).
 
 4. **`Cmd+F` / `Ctrl+F` In-Session Search**

@@ -1,6 +1,6 @@
 {
   "name": "dsh-side",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "description": "dsh-margin: Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
   "license": "MIT",

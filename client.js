@@ -3690,6 +3690,39 @@ window.__ModuleLoader__.load({
       }
       return pins;
     }
+
+    function focusComposerForSession(targetSideSessionId) {
+      if (typeof document === 'undefined') return false;
+      let editable = null;
+      if (targetSideSessionId) {
+        editable = document.querySelector(
+          `[data-dsh-side-session-id="${targetSideSessionId}"] [data-composer-seat] [contenteditable="true"]`,
+        );
+      } else {
+        const seats = document.querySelectorAll('[data-composer-seat] [contenteditable="true"]');
+        for (const el of seats) {
+          if (!el.closest('[data-dsh-side-chat]')) {
+            editable = el;
+            break;
+          }
+        }
+      }
+      if (!editable || typeof editable.focus !== 'function') return false;
+      try {
+        editable.focus({ preventScroll: true });
+        const sel = window.getSelection?.();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(editable);
+          range.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    }
     function createSelectionOverlay(React, { ctx, controller, highlights, translate }) {
       const h = React.createElement;
       const SessionFindBar = createSessionFindBar(React, { ctx, translate });
@@ -3937,12 +3970,16 @@ window.__ModuleLoader__.load({
           setBusy(true);
           setError('');
           try {
-            await controller.openOrForkSideChat(activeSessionId, {
+            const res = await controller.openOrForkSideChat(activeSessionId, {
               preferredSideSessionId: selection.sideSessionId || undefined,
               snippet: selection.text,
               attachSnippet: { text: selection.text, anchor: selection.anchor },
             });
+            const sideId = res?.record?.sideSessionId || selection.sideSessionId || null;
             closeAll();
+            if (sideId) {
+              window.setTimeout(() => { focusComposerForSession(sideId); }, 120);
+            }
           } catch (err) {
             setError(String(err?.message || err));
           } finally {
@@ -3953,6 +3990,7 @@ window.__ModuleLoader__.load({
         const handleSave = async () => {
           if (busy) return;
           const trimmed = comment.trim();
+          const targetSideId = selection.sideSessionId || null;
           setBusy(true);
           setError('');
           try {
@@ -3964,6 +4002,12 @@ window.__ModuleLoader__.load({
               anchor: selection.anchor,
             });
             closeAll();
+            // Return keyboard focus to the target composer so a second Enter sends immediately.
+            window.requestAnimationFrame(() => {
+              if (!focusComposerForSession(targetSideId)) {
+                window.setTimeout(() => { focusComposerForSession(targetSideId); }, 40);
+              }
+            });
           } catch (err) {
             setError(String(err?.message || err));
           } finally {

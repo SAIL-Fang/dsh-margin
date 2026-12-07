@@ -873,6 +873,42 @@ export const DSH_SIDE_STYLES = `
   cursor: default;
 }
 
+/* Active Send button overlay aligned pixel-for-pixel over DSH's disabled bottom-right ↑ button */
+.dsh-side-native-send-overlay {
+  position: fixed;
+  z-index: 1210;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-info-fill, #4176e6);
+  color: var(--dsw-alias-label-on-color, #ffffff);
+  cursor: pointer;
+  transition: background-color 110ms ease, transform 90ms ease;
+}
+
+.dsh-side-native-send-overlay:hover:not(:disabled) {
+  background: var(--dsw-alias-button-info-hover, #5889f0);
+}
+
+.dsh-side-native-send-overlay:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.dsh-side-native-send-overlay:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+@keyframes dsh-side-spin {
+  to { transform: rotate(360deg); }
+}
+
+.dsh-side-send-spinner {
+  animation: dsh-side-spin 0.9s linear infinite;
+}
+
 .dsh-side-dock-card {
   position: fixed;
   z-index: 1300;

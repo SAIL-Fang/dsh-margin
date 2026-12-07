@@ -1729,6 +1729,42 @@ window.__ModuleLoader__.load({
       cursor: default;
     }
 
+    /* Active Send button overlay aligned pixel-for-pixel over DSH's disabled bottom-right ↑ button */
+    .dsh-side-native-send-overlay {
+      position: fixed;
+      z-index: 1210;
+      display: grid;
+      place-items: center;
+      padding: 0;
+      border: none;
+      border-radius: 999px;
+      background: var(--dsw-alias-button-info-fill, #4176e6);
+      color: var(--dsw-alias-label-on-color, #ffffff);
+      cursor: pointer;
+      transition: background-color 110ms ease, transform 90ms ease;
+    }
+
+    .dsh-side-native-send-overlay:hover:not(:disabled) {
+      background: var(--dsw-alias-button-info-hover, #5889f0);
+    }
+
+    .dsh-side-native-send-overlay:active:not(:disabled) {
+      transform: scale(0.95);
+    }
+
+    .dsh-side-native-send-overlay:disabled {
+      opacity: 0.7;
+      cursor: default;
+    }
+
+    @keyframes dsh-side-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .dsh-side-send-spinner {
+      animation: dsh-side-spin 0.9s linear infinite;
+    }
+
     .dsh-side-dock-card {
       position: fixed;
       z-index: 1300;
@@ -4729,6 +4765,24 @@ window.__ModuleLoader__.load({
     }
 
     // ---- src/client/composer-dock.js ----
+    function findDisabledNativeSendButton(dockEl) {
+      if (!dockEl || typeof dockEl.closest !== 'function') return null;
+      const seat = dockEl.closest('[data-composer-seat]') || dockEl.parentElement;
+      if (!seat) return null;
+      const buttons = seat.querySelectorAll('button[disabled]');
+      for (let i = buttons.length - 1; i >= 0; i -= 1) {
+        const btn = buttons[i];
+        if (btn.closest('[data-dsh-side-ui]')) continue;
+        if (btn.getAttribute('aria-busy') === 'true' || btn.hasAttribute('data-sending')) continue;
+        if (btn.querySelector('rect, circle')) continue;
+        if (!btn.querySelector('svg path')) continue;
+        const rect = btn.getBoundingClientRect();
+        if (rect.width >= 24 && rect.width <= 48 && rect.height >= 24 && rect.height <= 48) {
+          return { button: btn, rect };
+        }
+      }
+      return null;
+    }
     function createComposerNotesDock(React, ReactDOM, { ctx, controller, highlights, translate }) {
       const h = React.createElement;
 
@@ -4740,6 +4794,8 @@ window.__ModuleLoader__.load({
         const [editText, setEditText] = React.useState('');
         const [busy, setBusy] = React.useState(false);
         const [anchorRect, setAnchorRect] = React.useState(null);
+        const [sendBtnRect, setSendBtnRect] = React.useState(null);
+        const dockRef = React.useRef(null);
         const chipRef = React.useRef(null);
         const cardRef = React.useRef(null);
         const closeTimerRef = React.useRef(null);
@@ -4834,6 +4890,64 @@ window.__ModuleLoader__.load({
           document.addEventListener('keydown', handleEmptyComposerEnter, true);
           return () => {
             document.removeEventListener('keydown', handleEmptyComposerEnter, true);
+          };
+        }, [sessionId, pending.length]);
+
+        // Mirror an active bright Send button directly over DSH's disabled bottom-right ↑ button
+        // whenever annotations are attached and the composer text box is empty.
+        React.useEffect(() => {
+          if (!sessionId || pending.length === 0) {
+            setSendBtnRect(null);
+            return undefined;
+          }
+          let frameId = null;
+          const syncSendOverlay = () => {
+            if (frameId !== null) return;
+            frameId = window.requestAnimationFrame(() => {
+              frameId = null;
+              const hit = findDisabledNativeSendButton(dockRef.current);
+              if (!hit) {
+                setSendBtnRect((prev) => (prev === null ? prev : null));
+                return;
+              }
+              const { left, top, width, height } = hit.rect;
+              setSendBtnRect((prev) => (
+                prev
+                  && Math.abs(prev.left - left) < 0.5
+                  && Math.abs(prev.top - top) < 0.5
+                  && Math.abs(prev.width - width) < 0.5
+                  && Math.abs(prev.height - height) < 0.5
+                  ? prev
+                  : { left, top, width, height }
+              ));
+            });
+          };
+
+          syncSendOverlay();
+          const seat = dockRef.current?.closest('[data-composer-seat]') || dockRef.current?.parentElement;
+          let observer = null;
+          if (seat && typeof MutationObserver === 'function') {
+            observer = new MutationObserver(syncSendOverlay);
+            observer.observe(seat, {
+              attributes: true,
+              attributeFilter: ['disabled', 'aria-busy', 'data-sending', 'class', 'hidden'],
+              childList: true,
+              subtree: true,
+            });
+          }
+          let resizeObserver = null;
+          if (seat && typeof ResizeObserver === 'function') {
+            resizeObserver = new ResizeObserver(syncSendOverlay);
+            resizeObserver.observe(seat);
+          }
+          window.addEventListener('resize', syncSendOverlay);
+          document.addEventListener('scroll', syncSendOverlay, true);
+          return () => {
+            if (frameId !== null) window.cancelAnimationFrame(frameId);
+            observer?.disconnect();
+            resizeObserver?.disconnect();
+            window.removeEventListener('resize', syncSendOverlay);
+            document.removeEventListener('scroll', syncSendOverlay, true);
           };
         }, [sessionId, pending.length]);
 
@@ -5028,7 +5142,43 @@ window.__ModuleLoader__.load({
           ? ReactDOM.createPortal(previewCard, document.body)
           : previewCard;
 
-        return h('div', { className: 'dsh-side-dock-row', 'data-dsh-side-ui': 'composer-dock' },
+        const sendOverlayButton = sendBtnRect
+          ? h('button', {
+            type: 'button',
+            className: 'dsh-side-native-send-overlay',
+            'data-dsh-side-ui': 'native-send-overlay',
+            title: translate('dock.sendNow'),
+            'aria-label': translate('dock.sendNow'),
+            disabled: busy,
+            style: {
+              left: `${sendBtnRect.left}px`,
+              top: `${sendBtnRect.top}px`,
+              width: `${sendBtnRect.width}px`,
+              height: `${sendBtnRect.height}px`,
+            },
+            onMouseDown: (e) => { e.preventDefault(); },
+            onClick: (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              void handleSendNow();
+            },
+          },
+          busy
+            ? h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, className: 'dsh-side-send-spinner', 'aria-hidden': 'true' },
+              h('circle', { cx: 8, cy: 8, r: 6, fill: 'none', stroke: 'currentColor', strokeOpacity: 0.35, strokeWidth: 2 }),
+              h('path', { d: 'M8 2a6 6 0 0 1 6 6', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }))
+            : h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': 'true' },
+              h('path', {
+                d: 'M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z',
+                fill: 'currentColor',
+              })))
+          : null;
+
+        const portaledSendOverlay = sendOverlayButton && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined'
+          ? ReactDOM.createPortal(sendOverlayButton, document.body)
+          : null;
+
+        return h('div', { ref: dockRef, className: 'dsh-side-dock-row', 'data-dsh-side-ui': 'composer-dock' },
           h('div', {
             ref: chipRef,
             className: 'dsh-side-dock-chip',
@@ -5073,18 +5223,8 @@ window.__ModuleLoader__.load({
             disabled: busy,
             onClick: (e) => { void handleClearAll(e); },
           }, '×')),
-          h('button', {
-            type: 'button',
-            className: 'dsh-side-dock-send-btn',
-            title: translate('dock.sendNow'),
-            'aria-label': translate('dock.sendNow'),
-            disabled: busy,
-            onClick: () => { void handleSendNow(); },
-          },
-          h('span', null, translate('dock.sendNow')),
-          h('svg', { viewBox: '0 0 16 16', width: 13, height: 13, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
-            h('path', { d: 'M8 13V3M4 7l4-4 4 4' }))),
-          portaledCard);
+          portaledCard,
+          portaledSendOverlay);
       };
     }
 

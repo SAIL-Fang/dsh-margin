@@ -2837,12 +2837,14 @@ window.__ModuleLoader__.load({
         if (!conversationService || typeof conversationService.sendSession !== 'function') {
           return () => {};
         }
-        const original = conversationService.sendSession.bind(conversationService);
+        const original = conversationService.__dshSideOriginalSendSession
+          || conversationService.sendSession.bind(conversationService);
         const controller = this;
         const wrapped = async function wrappedSendSession(session, text, attachmentIds, mode, signal, accept) {
           const sid = session?.sessionId;
           const pending = sid ? controller.getPendingComposerAnnotations(sid) : [];
-          if (pending.length === 0) {
+          const alreadyAttached = typeof text === 'string' && text.includes('<!-- dsh-side-notes:start -->');
+          if (pending.length === 0 || alreadyAttached) {
             return original(session, text, attachmentIds, mode, signal, accept);
           }
           const lang = resolveActiveLocaleCode(controller.ctx);
@@ -2871,7 +2873,7 @@ window.__ModuleLoader__.load({
           if (conversationService.sendSession === wrapped) {
             conversationService.sendSession = original;
           }
-          if (conversationService.__dshSideOriginalSendSession === original) {
+          if (conversationService.__dshSideOriginalSendSession === original && conversationService.sendSession === original) {
             delete conversationService.__dshSideOriginalSendSession;
           }
         };

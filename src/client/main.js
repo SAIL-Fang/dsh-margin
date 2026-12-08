@@ -72,7 +72,7 @@ export function createClientPlugin(React, ReactDOM = null) {
       if (typeof document === 'undefined') return () => {};
       const styleEl = document.createElement('style');
       styleEl.setAttribute('data-dsh-side-styles', '1');
-      styleEl.setAttribute('data-plugin', 'dsh-side');
+      styleEl.setAttribute('data-plugin', 'dsh-margin');
       styleEl.textContent = DSH_SIDE_STYLES;
       document.head.appendChild(styleEl);
       return () => { styleEl.remove(); };
@@ -97,7 +97,7 @@ export function createClientPlugin(React, ReactDOM = null) {
             if (!sidebarHideStyle) {
               sidebarHideStyle = document.createElement('style');
               sidebarHideStyle.setAttribute('data-dsh-side-sidebar-hide', '1');
-              sidebarHideStyle.setAttribute('data-plugin', 'dsh-side');
+              sidebarHideStyle.setAttribute('data-plugin', 'dsh-margin');
               document.head.appendChild(sidebarHideStyle);
             }
           }
@@ -309,7 +309,7 @@ export function createClientPlugin(React, ReactDOM = null) {
   }
 
   return {
-    name: 'dsh-side',
+    name: 'dsh-margin',
     inject: ['slots', 'locale', 'sessions', 'sidebarRight'],
     apply,
   };

@@ -37,10 +37,102 @@ function resolveTurnNumber(node) {
   return undefined;
 }
 
+function formatLocaleTemplate(template, vars) {
+  return String(template || '').replace(/\{(\w+)\}/g, (_, key) => (
+    Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : `{${key}}`
+  ));
+}
+
 export function createEditableUserMessageNodeView(React, { ctx, controller, translate }) {
   const h = React.createElement;
 
-  function SkillEditorTextarea({ sessionId, draft, onChange, onCancel, onSave, disabled, canSave, error }) {
+  function RewindDiskChangesBanner({ changes, notifyLlm, disabled, onToggleNotify }) {
+    if (!changes || !changes.hasChanges) return null;
+    const totalFiles = Number(changes.totalFiles || changes.files?.length || 0);
+    const totalCommands = Number(changes.totalCommands || changes.commands?.length || 0);
+    let headline;
+    if (totalFiles > 0 && totalCommands > 0) {
+      headline = formatLocaleTemplate(translate('edit.diskChangesBoth'), {
+        files: totalFiles,
+        commands: totalCommands,
+      });
+    } else if (totalFiles > 0) {
+      headline = formatLocaleTemplate(translate('edit.diskChangesFiles'), { count: totalFiles });
+    } else {
+      headline = formatLocaleTemplate(translate('edit.diskChangesCommands'), { count: totalCommands });
+    }
+
+    const previewItems = [];
+    const maxPreview = 4;
+    for (const file of Array.isArray(changes.files) ? changes.files : []) {
+      if (previewItems.length >= maxPreview) break;
+      const badgeKey = file.status === 'interrupted'
+        ? 'edit.actionInterrupted'
+        : (file.action === 'created'
+          ? 'edit.actionCreated'
+          : (file.action === 'deleted' ? 'edit.actionDeleted' : 'edit.actionModified'));
+      previewItems.push({
+        key: `file:${file.path || file.displayPath}`,
+        badge: translate(badgeKey),
+        label: file.displayPath || file.path,
+        title: file.path || file.displayPath,
+      });
+    }
+    for (const cmd of Array.isArray(changes.commands) ? changes.commands : []) {
+      if (previewItems.length >= maxPreview) break;
+      previewItems.push({
+        key: `cmd:${cmd.command}`,
+        badge: translate('edit.commandLabel'),
+        label: cmd.command,
+        title: cmd.description ? `${cmd.description}: ${cmd.command}` : cmd.command,
+      });
+    }
+    const remaining = Math.max(0, (totalFiles + totalCommands) - previewItems.length);
+
+    return h('div', { className: 'dsh-side-rewind-notice', role: 'status' },
+      h('div', { className: 'dsh-side-rewind-notice-header' },
+        h('svg', {
+          className: 'dsh-side-rewind-notice-icon',
+          viewBox: '0 0 16 16',
+          width: 14,
+          height: 14,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.5,
+          'aria-hidden': 'true',
+        },
+        h('circle', { cx: 8, cy: 8, r: 6.2 }),
+        h('line', { x1: 8, y1: 5, x2: 8, y2: 8.5 }),
+        h('circle', { cx: 8, cy: 11, r: 0.7, fill: 'currentColor', stroke: 'none' })),
+        h('span', { className: 'dsh-side-rewind-notice-title' }, headline)),
+      previewItems.length > 0
+        ? h('div', { className: 'dsh-side-rewind-notice-list' },
+          previewItems.map((item) => h('span', {
+            key: item.key,
+            className: 'dsh-side-rewind-chip',
+            title: item.title,
+          },
+          h('span', { className: 'dsh-side-rewind-chip-badge' }, item.badge),
+          h('span', { className: 'dsh-side-rewind-chip-label' }, item.label))),
+          remaining > 0
+            ? h('span', { className: 'dsh-side-rewind-chip dsh-side-rewind-chip--more' },
+              formatLocaleTemplate(translate('edit.diskChangesMore'), { count: remaining }))
+            : null)
+        : null,
+      h('label', { className: 'dsh-side-rewind-notice-toggle' },
+        h('input', {
+          type: 'checkbox',
+          checked: notifyLlm,
+          disabled,
+          onChange: (e) => onToggleNotify(Boolean(e.currentTarget.checked)),
+        }),
+        h('span', null, translate('edit.diskChangesNotifyLabel'))));
+  }
+
+  function SkillEditorTextarea({
+    sessionId, draft, onChange, onCancel, onSave, disabled, canSave, error,
+    diskChanges, notifyLlm, onToggleNotify,
+  }) {
     const textareaRef = React.useRef(null);
     const listRef = React.useRef(null);
     const pickerRef = React.useRef(null);
@@ -165,6 +257,12 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         onKeyDown: handleKeyDown,
       }),
       error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
+      h(RewindDiskChangesBanner, {
+        changes: diskChanges,
+        notifyLlm,
+        disabled,
+        onToggleNotify,
+      }),
       h('div', { className: 'dsh-side-user-editor-footer' },
         h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint')),
         h('div', { className: 'dsh-side-user-editor-actions' },
@@ -221,6 +319,8 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [copied, setCopied] = React.useState(false);
+    const [diskChanges, setDiskChanges] = React.useState(null);
+    const [notifyLlm, setNotifyLlm] = React.useState(true);
     const restoreEditFocus = React.useRef(false);
     const editButtonRef = React.useCallback(button => {
       if (button && restoreEditFocus.current) {
@@ -228,6 +328,28 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         button.focus({ preventScroll: true });
       }
     }, []);
+
+    React.useEffect(() => {
+      if (!editing || typeof controller.inspectRewindChanges !== 'function') {
+        setDiskChanges(null);
+        return undefined;
+      }
+      let cancelled = false;
+      const targetSeq = typeof data.seq === 'number' ? data.seq : (typeof node?.anchorSeq === 'number' ? node.anchorSeq : undefined);
+      const targetTurn = resolveTurnNumber(node);
+      void controller.inspectRewindChanges(sessionId, { targetSeq, targetTurn })
+        .then((result) => {
+          if (!cancelled && result && result.hasChanges) {
+            setDiskChanges(result);
+          } else if (!cancelled) {
+            setDiskChanges(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setDiskChanges(null);
+        });
+      return () => { cancelled = true; };
+    }, [editing, sessionId, data.seq, node]);
 
     const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
     const prepared = React.useMemo(() => ({
@@ -257,12 +379,15 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         setDraft(raw);
       }
       setError('');
+      setDiskChanges(null);
+      setNotifyLlm(true);
       setEditing(true);
     };
 
     const handleCancel = () => {
       restoreEditFocus.current = true;
       setEditing(false);
+      setDiskChanges(null);
       setError('');
     };
 
@@ -284,8 +409,10 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           targetSeq,
           targetTurn,
           newText: combined,
+          notifyLlm,
         });
         setEditing(false);
+        setDiskChanges(null);
       } catch (err) {
         if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
           setError(translate('edit.restartRequired'));
@@ -315,6 +442,9 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           key: sessionId, sessionId, draft, error,
           disabled: busy,
           canSave: Boolean(draft.trim() || preservedPrefix),
+          diskChanges,
+          notifyLlm,
+          onToggleNotify: setNotifyLlm,
           onChange: (text) => {
             setDraft(text);
             if (error) setError('');

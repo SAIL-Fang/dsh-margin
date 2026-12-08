@@ -765,7 +765,30 @@ export class SideClientController {
     return Array.isArray(bundle.hiddenTurns) ? bundle.hiddenTurns : [];
   }
 
-  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText }) {
+  async inspectRewindChanges(sessionId, { targetSeq, targetTurn } = {}) {
+    const empty = { hasChanges: false, totalFiles: 0, totalCommands: 0, files: [], commands: [] };
+    if (!sessionId) return empty;
+    try {
+      const result = await this._post({
+        action: 'session.rewindInspect',
+        sessionId,
+        ...(typeof targetSeq === 'number' ? { targetSeq } : {}),
+        ...(typeof targetTurn === 'number' ? { targetTurn } : {}),
+      });
+      if (!result || typeof result !== 'object') return empty;
+      return {
+        hasChanges: Boolean(result.hasChanges),
+        totalFiles: Number(result.totalFiles || 0),
+        totalCommands: Number(result.totalCommands || 0),
+        files: Array.isArray(result.files) ? result.files : [],
+        commands: Array.isArray(result.commands) ? result.commands : [],
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm }) {
     const trimmed = typeof newText === 'string' ? newText.trim() : '';
     if (!sessionId || !trimmed) {
       throw new Error('Message text must not be empty');
@@ -777,6 +800,7 @@ export class SideClientController {
         sessionId,
         ...(typeof targetSeq === 'number' ? { targetSeq } : {}),
         ...(typeof targetTurn === 'number' ? { targetTurn } : {}),
+        ...(typeof notifyLlm === 'boolean' ? { notifyLlm } : {}),
       });
     } catch (err) {
       const msg = String(err?.message || err || '');

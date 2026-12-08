@@ -1,5 +1,5 @@
 export const DSH_SIDE_STYLES = `
-/* dsh-side — theme-token styles for light & dark modes */
+/* dsh-margin — theme-token styles for light & dark modes */
 
 ::highlight(dsh-side-annotation) {
   background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 34%, transparent);
@@ -1200,6 +1200,89 @@ export const DSH_SIDE_STYLES = `
 .dsh-side-user-editor-actions {
   display: flex;
   gap: 8px;
+}
+
+.dsh-side-rewind-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #f59e0b) 10%, transparent);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dsh-side-rewind-notice-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-primary, inherit));
+}
+
+.dsh-side-rewind-notice-icon {
+  flex-shrink: 0;
+  color: var(--dsw-alias-state-warn-primary, #f59e0b);
+}
+
+.dsh-side-rewind-notice-title {
+  min-width: 0;
+}
+
+.dsh-side-rewind-notice-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.dsh-side-rewind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08));
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.dsh-side-rewind-chip-badge {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-label-secondary, inherit));
+}
+
+.dsh-side-rewind-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.dsh-side-rewind-chip--more {
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.dsh-side-rewind-notice-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-size: 12px;
+}
+
+.dsh-side-rewind-notice-toggle input[type='checkbox'] {
+  margin: 0;
+  accent-color: var(--dsw-alias-state-business-primary, #4176e6);
+  cursor: pointer;
 }
 
 .dsh-side-user-skill-list {

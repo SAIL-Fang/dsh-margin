@@ -1,4 +1,4 @@
-# dsh-margin (`dsh-side`)
+# dsh-margin
 
 [English](README.md) | 中文
 
@@ -22,6 +22,7 @@
    - 悬停最近一条可见用户消息点击 **✏️ 编辑**，原地改写并重发，保持同一个 `sessionId` 不新建重复会话。
    - 重写时，在开头或空格后输入 `/` 可选择当前会话的技能。继续输入名称可筛选，点选或用 `↑` / `↓` 加 `Enter` 插入。可以添加多个；选中不会发送，点 **保存并重发** 或按 `⌘/Ctrl + Enter` 才会发送。
    - 通过符合 DSH V4 规范的 `user/message` `surfaceOp: replace` 冲掉旧轮次上下文，并通过 `llm/stream` 拦截过滤内部标记（对模型完全透明）；若本机装有 `dsh-mem0`，还会同步清理被改写轮次的非置顶记忆（未装 Mem0 时自动跳过）。
+   - **回退文件变动感知**：若被改写的这一轮修改/新建过文件或执行过可能改动环境的命令，编辑框会自动提示哪些变动仍保留在硬盘上（绝不私自覆盖文件），并默认勾选「重发时同步告知 AI」，以表里分离的方式把精简变动摘要传给模型，防止 AI 失忆误改。
 
 4. **`⌘ + F` / `Ctrl + F` 会话内搜索**
    - 在主对话或侧边聊天中按 `⌘ + F`（Windows/Linux 为 `Ctrl + F`）唤出悬浮查找栏；按 `Enter` 触发匹配与跳转（支持 `Shift + Enter`、`⌘ + G`、`Aa` 区分大小写、`Esc` 关闭），使用 `CSS.highlights` 无损高亮。
@@ -33,19 +34,19 @@
 在 DSH **插件 → 添加插件** 中输入：
 
 ```
-github:SAIL-Fang/dsh-side
+github:SAIL-Fang/dsh-margin
 ```
 
 或命令行执行：
 
 ```sh
-dsh plugin add github:SAIL-Fang/dsh-side
+dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
 ### 方式二：安装预构建 Release 包
 
 ```sh
-dsh plugin add https://github.com/SAIL-Fang/dsh-side/releases/download/v1.0.0/dsh-side-1.0.0.tgz
+dsh plugin add https://github.com/SAIL-Fang/dsh-margin/releases/download/v1.0.0/dsh-margin-1.1.0.tgz
 ```
 
 安装启用后重启一次 DeepSeek Harness 即可加载全部宿主与前端能力。

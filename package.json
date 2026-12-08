@@ -1,17 +1,17 @@
 {
-  "name": "dsh-side",
-  "version": "1.0.4",
+  "name": "dsh-margin",
+  "version": "1.1.0",
   "type": "module",
-  "description": "dsh-margin: Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
+  "description": "Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
   "license": "MIT",
   "author": "SAIL-Fang",
-  "homepage": "https://github.com/SAIL-Fang/dsh-side#readme",
+  "homepage": "https://github.com/SAIL-Fang/dsh-margin#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/SAIL-Fang/dsh-side.git"
+    "url": "https://github.com/SAIL-Fang/dsh-margin.git"
   },
   "bugs": {
-    "url": "https://github.com/SAIL-Fang/dsh-side/issues"
+    "url": "https://github.com/SAIL-Fang/dsh-margin/issues"
   },
   "keywords": [
     "deepseek-harness",

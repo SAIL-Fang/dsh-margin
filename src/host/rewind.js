@@ -1,12 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { SideStoreError } from './side-store.js';
 import { extractRewoundMem0Signals, purgeRewoundMem0Entries } from './mem0-cleanup.js';
+import {
+  extractRewoundWorkspaceChanges,
+  formatRewindWorkspaceNote,
+  serializeInspectSummary,
+} from './rewind-changes.js';
 
 export const REWIND_SOURCE_KIND = 'dsh-side-rewind';
+export const REWIND_WORKSPACE_NOTE_SOURCE_KIND = 'dsh-side-rewind-note';
 export const REWIND_MARKER_TEXT = '[Earlier turn edited and superseded by the following message.]';
+
+export function isRewindWorkspaceNoteMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  return message.source?.kind === REWIND_WORKSPACE_NOTE_SOURCE_KIND;
+}
 
 export function isRewindMarkerMessage(message) {
   if (!message || typeof message !== 'object') return false;
+  if (isRewindWorkspaceNoteMessage(message)) return false;
   if (message.source?.kind === REWIND_SOURCE_KIND) return true;
   if (message.role === 'user' && Array.isArray(message.content) && message.content.length === 1) {
     const block = message.content[0];
@@ -15,11 +27,49 @@ export function isRewindMarkerMessage(message) {
   return false;
 }
 
+function stripInlineMarkerBlocks(message) {
+  if (!message || typeof message !== 'object' || isRewindWorkspaceNoteMessage(message)) {
+    return { message, changed: false };
+  }
+  if (message.role !== 'user' || !Array.isArray(message.content) || message.content.length === 0) {
+    return { message, changed: false };
+  }
+  let changed = false;
+  const nextContent = [];
+  for (const block of message.content) {
+    if (block && block.type === 'text' && typeof block.text === 'string') {
+      if (block.text === REWIND_MARKER_TEXT) {
+        changed = true;
+        continue;
+      }
+      if (block.text.startsWith(REWIND_MARKER_TEXT)) {
+        const stripped = block.text.slice(REWIND_MARKER_TEXT.length);
+        changed = true;
+        if (stripped) nextContent.push({ ...block, text: stripped });
+        continue;
+      }
+    }
+    nextContent.push(block);
+  }
+  if (!changed) return { message, changed: false };
+  if (nextContent.length === 0) return { message: null, changed: true };
+  return { message: { ...message, content: nextContent }, changed: true };
+}
+
 export function stripRewindMarkersFromLlmOptions(options) {
   if (!options || typeof options !== 'object' || !Array.isArray(options.messages)) return false;
-  if (!options.messages.some(isRewindMarkerMessage)) return false;
-  const filtered = options.messages.filter((msg) => !isRewindMarkerMessage(msg));
-  if (filtered.length === 0) return false;
+  let changed = false;
+  const filtered = [];
+  for (const msg of options.messages) {
+    if (isRewindMarkerMessage(msg)) {
+      changed = true;
+      continue;
+    }
+    const cleaned = stripInlineMarkerBlocks(msg);
+    if (cleaned.changed) changed = true;
+    if (cleaned.message) filtered.push(cleaned.message);
+  }
+  if (!changed || filtered.length === 0) return false;
   options.messages = filtered;
   return true;
 }
@@ -117,6 +167,50 @@ async function resolveTargetAgent(ctx, sessionId) {
   throw new SideStoreError('SESSION_UNAVAILABLE', `Unable to resolve active agent for session "${sessionId}"`, 404);
 }
 
+function resolveAgentCwd(agent, session) {
+  const candidates = [
+    agent?.cwd,
+    agent?.workingDirectory,
+    agent?.workspaceDir,
+    session?.cwd,
+    session?.workingDirectory,
+    session?.workspaceDir,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim()) return c.trim();
+  }
+  return '';
+}
+
+export async function inspectRewindChanges(ctx, input = {}) {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (!sessionId) {
+    throw new SideStoreError('INVALID_SESSION_ID', 'sessionId is required', 400);
+  }
+
+  const agent = await resolveTargetAgent(ctx, sessionId);
+  const session = agent.session;
+  if (!session || !session.surface || !Array.isArray(session.surface.nodes)) {
+    throw new SideStoreError('SESSION_UNAVAILABLE', 'Session surface is unavailable', 500);
+  }
+
+  const plan = computeRewindPlan(session.events, session.surface.nodes, {
+    targetSeq: input.targetSeq,
+    targetTurn: input.targetTurn,
+  });
+
+  const changes = extractRewoundWorkspaceChanges(session.events, plan.startSeq, {
+    cwd: resolveAgentCwd(agent, session),
+  });
+
+  return {
+    sessionId,
+    startSeq: plan.startSeq,
+    endSeq: plan.endSeq,
+    ...serializeInspectSummary(changes),
+  };
+}
+
 export async function rewindSessionInPlace(ctx, store, input = {}) {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
   if (!sessionId) {
@@ -153,17 +247,27 @@ export async function rewindSessionInPlace(ctx, store, input = {}) {
       : null;
     const rewindNowMs = Date.now();
     const mem0Signals = extractRewoundMem0Signals(session.events, plan.startSeq, plan.shadowedSeqs);
+    const workspaceChanges = extractRewoundWorkspaceChanges(session.events, plan.startSeq, {
+      cwd: resolveAgentCwd(agent, session),
+    });
+    const shouldNotifyLlm = input.notifyLlm !== false && workspaceChanges.hasChanges;
+    const replacementText = shouldNotifyLlm
+      ? formatRewindWorkspaceNote(workspaceChanges)
+      : REWIND_MARKER_TEXT;
+    const replacementSourceKind = shouldNotifyLlm
+      ? REWIND_WORKSPACE_NOTE_SOURCE_KIND
+      : REWIND_SOURCE_KIND;
 
     const appended = session.append(
       'user/message',
       {
         id: `msg-${randomUUID()}`,
         role: 'user',
-        source: { kind: REWIND_SOURCE_KIND },
+        source: { kind: replacementSourceKind },
         content: [
           {
             type: 'text',
-            text: REWIND_MARKER_TEXT,
+            text: replacementText,
           },
         ],
       },
@@ -216,6 +320,10 @@ export async function rewindSessionInPlace(ctx, store, input = {}) {
       droppedTurns: plan.droppedTurns,
       hiddenTurns,
       mem0Cleanup,
+      workspaceChanges: {
+        ...serializeInspectSummary(workspaceChanges),
+        notifiedLlm: shouldNotifyLlm,
+      },
     };
   };
 

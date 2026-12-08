@@ -1,4 +1,4 @@
-# dsh-margin (`dsh-side`)
+# dsh-margin
 
 English | [中文](README.zh.md)
 
@@ -22,6 +22,7 @@ English | [中文](README.zh.md)
    - Hover the latest user message to edit and resend it in place without creating a duplicate session.
    - Type `/` at the start of the edit or after a space to list this session’s skills. Type to filter, then click a skill or use the arrow keys and `Enter` to insert it. You can add more than one. Only **Save & resend** or `Cmd/Ctrl+Enter` sends the edit.
    - Uses a V4-compliant `user/message` `surfaceOp: replace` event on the same session, strips internal rewind markers from `llm/stream` so edits stay invisible to the model, and optionally purges rewound entries from local `dsh-mem0` SQLite storage when present (skipped cleanly when Mem0 is not installed).
+   - **Workspace-change awareness on rewind**: if the superseded turn modified/created files or ran potentially mutating shell commands, the inline editor shows a compact banner listing what remains on disk (never auto-reverting your files) with a default-on toggle to pass a concise `<workspace-changes-from-superseded-turn>` note to the model without cluttering your visible chat bubble.
 
 4. **`Cmd+F` / `Ctrl+F` In-Session Search**
    - Press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux) in the main chat or side chat to open a floating find bar.
@@ -34,19 +35,19 @@ English | [中文](README.zh.md)
 In DSH Desktop / Web **Plugins → Add plugin**, enter:
 
 ```
-github:SAIL-Fang/dsh-side
+github:SAIL-Fang/dsh-margin
 ```
 
 Or via CLI:
 
 ```sh
-dsh plugin add github:SAIL-Fang/dsh-side
+dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
 ### Option 2: From prebuilt GitHub Release tarball
 
 ```sh
-dsh plugin add https://github.com/SAIL-Fang/dsh-side/releases/download/v1.0.0/dsh-side-1.0.0.tgz
+dsh plugin add https://github.com/SAIL-Fang/dsh-margin/releases/download/v1.0.0/dsh-margin-1.1.0.tgz
 ```
 
 Restart DeepSeek Harness after installing so Host endpoints (`/api/dsh-side`, `dsh_side_notes`, `llm/stream` filter) activate.

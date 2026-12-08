@@ -14,6 +14,7 @@ function jsonResponse(status, body) {
 
 export function createHttpApiHandler(store, options = {}) {
   const rewindSession = typeof options.rewindSession === 'function' ? options.rewindSession : null;
+  const inspectRewind = typeof options.inspectRewind === 'function' ? options.inspectRewind : null;
   const discardSideChat = typeof options.discardSideChat === 'function' ? options.discardSideChat : null;
   const promoteSideChat = typeof options.promoteSideChat === 'function' ? options.promoteSideChat : null;
   return async function handleSideRequest(request) {
@@ -79,6 +80,13 @@ export function createHttpApiHandler(store, options = {}) {
           data = promoteSideChat
             ? await promoteSideChat(payload.sideSessionId)
             : await store.removeSideChat(payload.sideSessionId);
+          break;
+        case 'session.rewindInspect':
+          if (!inspectRewind) {
+            data = { hasChanges: false, totalFiles: 0, totalCommands: 0, files: [], commands: [] };
+            break;
+          }
+          data = await inspectRewind(payload);
           break;
         case 'session.rewind':
           if (!rewindSession) {

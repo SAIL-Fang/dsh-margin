@@ -1,1 +1,1 @@
-![dsh-side preview](preview.svg)
+![dsh-margin preview](preview.svg)

@@ -1,9 +1,13 @@
 import { SideStore } from './src/host/side-store.js';
 import { registerHttpApi } from './src/host/http-api.js';
 import { registerSideNotesTool } from './src/host/agent-tool.js';
-import { rewindSessionInPlace, stripRewindMarkersFromLlmOptions } from './src/host/rewind.js';
+import {
+  inspectRewindChanges,
+  rewindSessionInPlace,
+  stripRewindMarkersFromLlmOptions,
+} from './src/host/rewind.js';
 
-export const name = 'dsh-side';
+export const name = 'dsh-margin';
 
 async function archiveSessionBestEffort(ctx, sessionId) {
   if (!sessionId) return false;
@@ -42,6 +46,7 @@ export function apply(ctx, config = {}) {
   });
   const apiOptions = {
     rewindSession: (payload) => rewindSessionInPlace(ctx, store, payload),
+    inspectRewind: (payload) => inspectRewindChanges(ctx, payload),
     discardSideChat: async (sideSessionId) => {
       const archived = await archiveSessionBestEffort(ctx, sideSessionId);
       const removed = await store.removeSideChat(sideSessionId);

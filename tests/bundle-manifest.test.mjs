@@ -10,7 +10,7 @@ const rootDir = path.resolve(__dirname, '..');
 
 test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy DSH contract', () => {
   const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.name, 'dsh-side');
+  assert.equal(pkg.name, 'dsh-margin');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.exports['.'], './index.js');
   assert.equal(pkg.exports['./client'], './client.js');
@@ -64,7 +64,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
 
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' });
   assert.ok(loadedModule, 'client.js must call window.__ModuleLoader__.load');
-  assert.equal(loadedModule.id, 'dsh-side');
+  assert.equal(loadedModule.id, 'dsh-margin');
 
   const fakeReact = {
     createElement: (...args) => ({ $$args: args }),
@@ -83,7 +83,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
     throw new Error(`Unexpected browser require("${id}")`);
   });
 
-  assert.equal(plugin.name, 'dsh-side');
+  assert.equal(plugin.name, 'dsh-margin');
   assert.ok(Array.isArray(plugin.inject));
 
   const registeredTabs = [];
@@ -158,7 +158,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
 
   assert.deepEqual(
     registeredTabs.map((t) => t.id),
-    ['dsh-side/chat', 'dsh-side/annotations'],
+    ['dsh-margin/chat', 'dsh-margin/annotations'],
   );
   assert.equal(registeredResources.length, 1);
   assert.equal(registeredResources[0].protocol, 'dsh-side-chat');
@@ -169,8 +169,8 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.input.dock' && s.meta.id === 'dsh-side-composer-notes'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'shell.overlay'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.session.header.utilities'));
-  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-side/chat'));
-  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-side/annotations'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-margin/chat'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-margin/annotations'));
   assert.equal(registeredTabs[0].title(''), 'Side chat');
 
   // Clean teardown

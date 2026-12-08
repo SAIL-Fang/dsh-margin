@@ -298,7 +298,7 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
             if (!styleTag) {
               styleTag = document.createElement('style');
               styleTag.setAttribute('data-dsh-side-hidden-turns', '1');
-              styleTag.setAttribute('data-plugin', 'dsh-side');
+              styleTag.setAttribute('data-plugin', 'dsh-margin');
               document.head.appendChild(styleTag);
             }
             styleTag.textContent = hideRules.join('\n');

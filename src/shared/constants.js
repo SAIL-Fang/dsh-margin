@@ -1,13 +1,13 @@
-export const PLUGIN_ID = 'dsh-side';
+export const PLUGIN_ID = 'dsh-margin';
 export const LOCALE_NS = 'dshSide';
 export const API_PATH = '/api/dsh-side';
 
-export const SIDE_CHAT_TAB_ID = 'dsh-side/chat';
+export const SIDE_CHAT_TAB_ID = 'dsh-margin/chat';
 export const SIDE_CHAT_KIND = 'dsh-side-chat';
 export const SIDE_CHAT_PROTOCOL = 'dsh-side-chat';
 export const SIDE_CHAT_ADDRESS_PREFIX = 'dsh-resource://dsh-side-chat/session/';
 
-export const ANNOTATIONS_TAB_ID = 'dsh-side/annotations';
+export const ANNOTATIONS_TAB_ID = 'dsh-margin/annotations';
 export const ANNOTATIONS_KIND = 'dsh-side-annotations';
 
 export const ANNOTATION_TAGS = Object.freeze(['comment', 'fix', 'question', 'note']);

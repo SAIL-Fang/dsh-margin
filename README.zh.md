@@ -2,7 +2,27 @@
 
 [English](README.md) | 中文
 
-**dsh-margin** 是一款零外部依赖的 DeepSeek Harness（DSH）插件，为 DSH 桌面端与 Web 端提供 **Codex 风格侧边栏分支对话**、**划词胶囊注释与高亮批注**、**最近一条消息原地编辑改写** 以及 **`⌘ + F` 会话内搜索**。
+**dsh-margin** 是一款零外部依赖的 DeepSeek Harness（DSH）插件，为 DSH 桌面端与 Web 端提供 **划词胶囊注释与高亮批注**、**最近消息原地编辑改写**、**PPT / Word / PDF / 图片 / 本地 HTML 文档预览可视化批注**、**Codex 风格侧边栏分支对话** 以及 **`⌘ + F` 会话内搜索**。
+
+## 功能演示
+
+### 1. 划词高亮 & 胶囊注释
+![划词高亮与胶囊注释](assets/screenshots/01-inline-annotations.png)
+
+### 2. 最近消息原地编辑改写（附图保留 + 回退变动感知 + `/skill` 补全）
+![最近消息原地编辑改写](assets/screenshots/02-inline-edit.png)
+
+### 3. 本地 HTML 文档预览可视化批注（元素吸附 + 自由画框）
+![HTML 文档预览批注](assets/screenshots/03-html-annotate.png)
+
+### 4. PPT / PDF / Word / 图片多框批注 + 带编号整页合图发送
+![PPT 幻灯片画框批注](assets/screenshots/04-ppt-annotate.png)
+
+### 5. Codex 风格侧边栏分支对话
+![侧边栏分支对话](assets/screenshots/05-side-chat.png)
+
+### 6. `⌘ + F` / `Ctrl + F` 会话内无损搜索
+![会话内搜索](assets/screenshots/06-in-session-search.png)
 
 ## 核心功能
 

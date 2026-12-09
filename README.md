@@ -2,7 +2,27 @@
 
 English | [中文](README.zh.md)
 
-**dsh-margin** is a zero-dependency DeepSeek Harness (DSH) plugin that brings **Codex-style sidebar forked chat**, **inline text selection annotations**, **latest-message in-place editing**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
+**dsh-margin** is a zero-dependency DeepSeek Harness (DSH) plugin that brings **inline text selection annotations**, **latest-message in-place editing**, **visual document preview annotations (PPT/Word/PDF/Image/HTML)**, **Codex-style sidebar forked chat**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
+
+## Screenshots
+
+### 1. Inline Text Annotations & Composer Capsule
+![Inline text annotations](assets/screenshots/01-inline-annotations.png)
+
+### 2. In-Place Message Editing (`/skill` picker, attached image retention & workspace-change awareness)
+![In-place message editing](assets/screenshots/02-inline-edit.png)
+
+### 3. Local HTML Preview Visual Annotations (DOM element snapping & custom region box)
+![HTML preview annotations](assets/screenshots/03-html-annotate.png)
+
+### 4. PPT / PDF / Word / Image Multi-Region Annotations & Composite Annotated Preview
+![PPT slide annotations](assets/screenshots/04-ppt-annotate.png)
+
+### 5. Codex-Style Sidebar Forked Chat
+![Sidebar forked chat](assets/screenshots/05-side-chat.png)
+
+### 6. `Cmd+F` / `Ctrl+F` Non-Destructive In-Session Search
+![In-session search](assets/screenshots/06-in-session-search.png)
 
 ## Features
 

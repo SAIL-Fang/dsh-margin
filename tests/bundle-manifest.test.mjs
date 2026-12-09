@@ -31,6 +31,16 @@ test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy D
 
   const iconStat = statSync(path.join(rootDir, 'icon.svg'));
   assert.ok(iconStat.size > 100 && iconStat.size < 256 * 1024);
+  const storeIconStat = statSync(path.join(rootDir, 'assets/icon-180.png'));
+  assert.ok(storeIconStat.size > 1000 && storeIconStat.size < 256 * 1024);
+  const screenshots = JSON.parse(readFileSync(path.join(rootDir, 'screenshots.json'), 'utf8'));
+  assert.ok(Array.isArray(screenshots) && screenshots.length >= 1 && screenshots.length <= 8);
+  for (const rel of screenshots) {
+    assert.equal(typeof rel, 'string');
+    assert.ok(!rel.startsWith('/') && !rel.includes('..'));
+    const shotStat = statSync(path.join(rootDir, rel));
+    assert.ok(shotStat.size > 10 * 1024);
+  }
   const previewSvg = readFileSync(path.join(rootDir, 'docs/preview.svg'), 'utf8');
   assert.match(previewSvg, /viewBox="0 0 640 300"/);
   assert.doesNotMatch(previewSvg, /<(text|script|style|foreignObject)\b/i);

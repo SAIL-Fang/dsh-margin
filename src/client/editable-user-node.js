@@ -20,6 +20,20 @@ function extractContentParts(content) {
   return { text: texts.join(''), attachments, rest };
 }
 
+export function extractEditableImages(content) {
+  const items = [];
+  const list = Array.isArray(content) ? content : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const block = list[i];
+    if (!block || typeof block !== 'object') continue;
+    if (block.type === 'image' && block.attachment !== undefined) {
+      const attId = block.attachment?.attachmentId || 'img';
+      items.push({ key: `${attId}:${i}`, attachment: block.attachment });
+    }
+  }
+  return items;
+}
+
 function formatMessageClock(ts) {
   if (!ts) return '';
   try {
@@ -129,8 +143,58 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         h('span', null, translate('edit.diskChangesNotifyLabel'))));
   }
 
+  function EditableImageThumb({ item, loadImage, disabled, onRemove }) {
+    const attachment = item.attachment;
+    const [src, setSrc] = React.useState(() => (
+      typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null
+    ));
+    const [failed, setFailed] = React.useState(false);
+
+    React.useEffect(() => {
+      if (typeof loadImage !== 'function') return undefined;
+      const peeked = typeof loadImage.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
+      setSrc(peeked);
+      setFailed(false);
+      if (peeked) return undefined;
+      let cancelled = false;
+      void Promise.resolve(loadImage(attachment))
+        .then((url) => { if (!cancelled) setSrc(url || null); })
+        .catch(() => { if (!cancelled) setFailed(true); });
+      return () => { cancelled = true; };
+    }, [attachment, loadImage]);
+
+    const label = attachment?.name || translate('edit.imageLabel');
+    const removeLabel = formatLocaleTemplate(translate('edit.removeImage'), { name: label });
+
+    return h('div', { className: 'dsh-side-edit-img-item', 'data-dsh-side-edit-image': item.key },
+      src
+        ? h('img', { className: 'dsh-side-edit-img-thumb', src, alt: label, title: label })
+        : h('span', { className: 'dsh-side-edit-img-placeholder', title: label },
+          failed ? translate('edit.imageFailed') : translate('edit.imageLoading')),
+      h('button', {
+        type: 'button',
+        className: 'dsh-side-edit-img-remove',
+        disabled,
+        title: translate('edit.removeImageTooltip'),
+        'aria-label': removeLabel,
+        onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+        onClick: () => onRemove(item.key),
+      },
+      h('svg', {
+        viewBox: '0 0 12 12',
+        width: 10,
+        height: 10,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+  }
+
   function SkillEditorTextarea({
-    sessionId, draft, onChange, onCancel, onSave, disabled, canSave, error,
+    sessionId, draft, keptImages, loadImage, onRemoveImage, onChange, onCancel, onSave, disabled, canSave, error,
     diskChanges, notifyLlm, onToggleNotify,
   }) {
     const textareaRef = React.useRef(null);
@@ -227,6 +291,19 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
 
     return h('div', { className: 'dsh-side-user-editor' },
+      Array.isArray(keptImages) && keptImages.length > 0
+        ? h('div', {
+          className: 'dsh-side-edit-images',
+          role: 'group',
+          'aria-label': translate('edit.attachedImages'),
+        }, keptImages.map((item) => h(EditableImageThumb, {
+          key: item.key,
+          item,
+          loadImage,
+          disabled,
+          onRemove: onRemoveImage,
+        })))
+        : null,
       h('textarea', {
         ref: textareaRef,
         className: 'dsh-side-user-editor-textarea',
@@ -316,6 +393,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const [editing, setEditing] = React.useState(false);
     const [draft, setDraft] = React.useState('');
     const [preservedPrefix, setPreservedPrefix] = React.useState('');
+    const [keptImages, setKeptImages] = React.useState([]);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [copied, setCopied] = React.useState(false);
@@ -352,6 +430,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     }, [editing, sessionId, data.seq, node]);
 
     const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
+    const initialImages = React.useMemo(() => extractEditableImages(data.content), [data.content]);
     const prepared = React.useMemo(() => ({
       text: parts.text,
       attachments: parts.attachments,
@@ -378,6 +457,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         setPreservedPrefix('');
         setDraft(raw);
       }
+      setKeptImages(initialImages);
       setError('');
       setDiskChanges(null);
       setNotifyLlm(true);
@@ -387,15 +467,21 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const handleCancel = () => {
       restoreEditFocus.current = true;
       setEditing(false);
+      setKeptImages([]);
       setDiskChanges(null);
       setError('');
+    };
+
+    const handleRemoveImage = (imageKey) => {
+      setKeptImages((prev) => prev.filter((item) => item.key !== imageKey));
+      if (error) setError('');
     };
 
     const handleSaveAndSend = async () => {
       if (busy) return;
       const trimmedDraft = draft.trim();
       const combined = preservedPrefix ? `${preservedPrefix}${trimmedDraft}` : trimmedDraft;
-      if (!combined.trim()) return;
+      if (!combined.trim() && keptImages.length === 0) return;
       if (running) {
         setError(translate('edit.busyError'));
         return;
@@ -410,8 +496,10 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           targetTurn,
           newText: combined,
           notifyLlm,
+          keptImages: keptImages.map((item) => item.attachment),
         });
         setEditing(false);
+        setKeptImages([]);
         setDiskChanges(null);
       } catch (err) {
         if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -439,12 +527,13 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     if (editing) {
       return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
         h(SkillEditorTextarea, {
-          key: sessionId, sessionId, draft, error,
+          key: sessionId, sessionId, draft, keptImages, loadImage, error,
           disabled: busy,
-          canSave: Boolean(draft.trim() || preservedPrefix),
+          canSave: Boolean(draft.trim() || preservedPrefix || keptImages.length > 0),
           diskChanges,
           notifyLlm,
           onToggleNotify: setNotifyLlm,
+          onRemoveImage: handleRemoveImage,
           onChange: (text) => {
             setDraft(text);
             if (error) setError('');
@@ -477,7 +566,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
             h('rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }),
             h('path', { d: 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5' }))),
-        !readOnly && isLatestUserTurn && parts.text
+        !readOnly && isLatestUserTurn && (parts.text || initialImages.length > 0)
           ? h('button', {
             ref: editButtonRef,
             type: 'button',

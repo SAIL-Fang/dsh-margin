@@ -707,6 +707,12 @@ window.__ModuleLoader__.load({
         'edit.actionDeleted': '删除',
         'edit.actionInterrupted': '中断',
         'edit.commandLabel': '命令',
+        'edit.attachedImages': '已附带的图片',
+        'edit.imageLabel': '图片',
+        'edit.removeImage': '移除图片 {name}',
+        'edit.removeImageTooltip': '移除图片',
+        'edit.imageLoading': '加载中…',
+        'edit.imageFailed': '加载失败',
         'find.placeholder': '在当前会话中搜索… (按 Enter 查找)',
         'find.noMatches': '无结果',
         'find.prev': '上一处 (Shift+Enter)',
@@ -819,6 +825,12 @@ window.__ModuleLoader__.load({
         'edit.actionDeleted': 'deleted',
         'edit.actionInterrupted': 'interrupted',
         'edit.commandLabel': 'cmd',
+        'edit.attachedImages': 'Attached images',
+        'edit.imageLabel': 'Image',
+        'edit.removeImage': 'Remove image {name}',
+        'edit.removeImageTooltip': 'Remove image',
+        'edit.imageLoading': 'Loading…',
+        'edit.imageFailed': 'Failed',
         'find.placeholder': 'Find in conversation… (Enter)',
         'find.noMatches': 'No results',
         'find.prev': 'Previous match (Shift+Enter)',
@@ -2050,6 +2062,77 @@ window.__ModuleLoader__.load({
       box-sizing: border-box;
     }
 
+    .dsh-side-edit-images {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dsh-side-edit-img-item {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.1));
+    }
+
+    .dsh-side-edit-img-thumb {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .dsh-side-edit-img-placeholder {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      padding: 4px;
+      box-sizing: border-box;
+      font-size: 11px;
+      text-align: center;
+      color: var(--dsw-alias-label-secondary, inherit);
+    }
+
+    .dsh-side-edit-img-remove {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 50%;
+      background: rgba(18, 18, 20, 0.78);
+      color: #ffffff;
+      cursor: pointer;
+      transition: background-color 110ms ease, transform 90ms ease;
+    }
+
+    .dsh-side-edit-img-remove:hover:not(:disabled) {
+      background: var(--dsw-alias-state-error-primary, #ef4444);
+      border-color: transparent;
+    }
+
+    .dsh-side-edit-img-remove:active:not(:disabled) {
+      transform: scale(0.92);
+    }
+
+    .dsh-side-edit-img-remove:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
     .dsh-side-user-editor-textarea {
       width: 100%;
       min-height: 54px;
@@ -2361,11 +2444,24 @@ window.__ModuleLoader__.load({
         return 'zh';
       }
     }
+    function uint8ArrayToBase64(bytes) {
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+      if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+        return Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('base64');
+      }
+      const chunkSize = 0x8000;
+      let binary = '';
+      for (let i = 0; i < view.length; i += chunkSize) {
+        binary += String.fromCharCode.apply(null, view.subarray(i, i + chunkSize));
+      }
+      return btoa(binary);
+    }
     class SideClientController {
       constructor(ctx) {
         this.ctx = ctx;
         this.conversation = typeof ctx.get === 'function' ? (ctx.get('conversation') || null) : null;
         this.uiWorkspace = typeof ctx.get === 'function' ? (ctx.get('uiWorkspace') || null) : null;
+        this.fileUpload = typeof ctx.get === 'function' ? (ctx.get('fileUpload') || null) : (ctx.fileUpload || null);
         this.bundles = new Map();
         this.loading = new Set();
         this.listeners = new Set();
@@ -2492,6 +2588,10 @@ window.__ModuleLoader__.load({
       setUiWorkspace(service) {
         this.uiWorkspace = service || null;
         this._notify();
+      }
+
+      setFileUpload(service) {
+        this.fileUpload = service || null;
       }
 
       subscribe(listener) {
@@ -3076,11 +3176,67 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm }) {
-        const trimmed = typeof newText === 'string' ? newText.trim() : '';
-        if (!sessionId || !trimmed) {
-          throw new Error('Message text must not be empty');
+      async _prepareKeptImageParts(sessionId, session, keptImages) {
+        if (typeof session.readAttachment !== 'function') {
+          throw new Error('Session attachment reader unavailable');
         }
+        const uploader = this.fileUpload
+          || (typeof this.ctx.get === 'function' ? this.ctx.get('fileUpload') : this.ctx.fileUpload);
+        const snap = typeof session.getSnapshot === 'function' ? session.getSnapshot() : null;
+        const isSubagent = Boolean(snap?.subagent);
+        const canUpload = !isSubagent
+          && Boolean(uploader && typeof uploader.uploadImage === 'function')
+          && typeof Blob === 'function';
+
+        const parts = [];
+        for (const attachment of keptImages) {
+          const readRes = await session.readAttachment(attachment);
+          if (!readRes?.ok || !readRes.value?.data) {
+            throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+          }
+          const bytes = readRes.value.data;
+          const resolved = readRes.value.attachment || attachment;
+          const mediaType = resolved.mediaType || attachment.mediaType;
+          const rawName = attachment.name ?? resolved.name;
+          const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+          if (canUpload) {
+            const blob = new Blob([bytes], { type: mediaType });
+            const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+            if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+              throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+            }
+            parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+          } else {
+            parts.push({
+              type: 'image',
+              mediaType,
+              data: uint8ArrayToBase64(bytes),
+              ...(name ? { name } : {}),
+            });
+          }
+        }
+        return parts;
+      }
+
+      async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [] }) {
+        const trimmed = typeof newText === 'string' ? newText.trim() : '';
+        const images = Array.isArray(keptImages)
+          ? keptImages.filter((item) => item && typeof item === 'object')
+          : [];
+        if (!sessionId || (!trimmed && images.length === 0)) {
+          throw new Error('Message content must not be empty');
+        }
+
+        const binding = this.ctx.sessions?.binding?.(sessionId);
+        let imageParts = [];
+        if (images.length > 0) {
+          if (!binding?.session || typeof binding.session.prompt !== 'function') {
+            throw new Error('Session binding unavailable');
+          }
+          // Read/stage kept images BEFORE rewinding so a read/upload failure never drops the original turn.
+          imageParts = await this._prepareKeptImageParts(sessionId, binding.session, images);
+        }
+
         let result;
         try {
           result = await this._post({
@@ -3109,18 +3265,33 @@ window.__ModuleLoader__.load({
           hiddenTurns: mergedHidden,
         });
 
+        const activeBinding = this.ctx.sessions?.binding?.(sessionId) || binding;
+        if (imageParts.length > 0) {
+          if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
+            const promptContent = [
+              ...imageParts,
+              ...(trimmed ? [{ type: 'text', text: trimmed }] : []),
+            ];
+            const promptRes = await activeBinding.session.prompt(promptContent, 'queue');
+            if (!promptRes?.ok) {
+              throw new Error(promptRes?.error?.message || 'Failed to send edited message');
+            }
+            return result;
+          }
+          throw new Error('Session binding unavailable');
+        }
+
         const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
-        const binding = this.ctx.sessions?.binding?.(sessionId);
-        if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+        if (convService && typeof convService.sendSession === 'function' && activeBinding?.session) {
           const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
-          const outcome = await orig(binding.session, trimmed, [], 'queue');
+          const outcome = await orig(activeBinding.session, trimmed, [], 'queue');
           if (outcome && outcome.kind === 'error') {
             throw new Error('Failed to send edited message');
           }
           return result;
         }
-        if (binding?.session && typeof binding.session.prompt === 'function') {
-          const promptRes = await binding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
+        if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
+          const promptRes = await activeBinding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
           if (!promptRes?.ok) {
             throw new Error(promptRes?.error?.message || 'Failed to send edited message');
           }
@@ -5751,6 +5922,19 @@ window.__ModuleLoader__.load({
       }
       return { text: texts.join(''), attachments, rest };
     }
+    function extractEditableImages(content) {
+      const items = [];
+      const list = Array.isArray(content) ? content : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const block = list[i];
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'image' && block.attachment !== undefined) {
+          const attId = block.attachment?.attachmentId || 'img';
+          items.push({ key: `${attId}:${i}`, attachment: block.attachment });
+        }
+      }
+      return items;
+    }
 
     function formatMessageClock(ts) {
       if (!ts) return '';
@@ -5860,8 +6044,58 @@ window.__ModuleLoader__.load({
             h('span', null, translate('edit.diskChangesNotifyLabel'))));
       }
 
+      function EditableImageThumb({ item, loadImage, disabled, onRemove }) {
+        const attachment = item.attachment;
+        const [src, setSrc] = React.useState(() => (
+          typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null
+        ));
+        const [failed, setFailed] = React.useState(false);
+
+        React.useEffect(() => {
+          if (typeof loadImage !== 'function') return undefined;
+          const peeked = typeof loadImage.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
+          setSrc(peeked);
+          setFailed(false);
+          if (peeked) return undefined;
+          let cancelled = false;
+          void Promise.resolve(loadImage(attachment))
+            .then((url) => { if (!cancelled) setSrc(url || null); })
+            .catch(() => { if (!cancelled) setFailed(true); });
+          return () => { cancelled = true; };
+        }, [attachment, loadImage]);
+
+        const label = attachment?.name || translate('edit.imageLabel');
+        const removeLabel = formatLocaleTemplate(translate('edit.removeImage'), { name: label });
+
+        return h('div', { className: 'dsh-side-edit-img-item', 'data-dsh-side-edit-image': item.key },
+          src
+            ? h('img', { className: 'dsh-side-edit-img-thumb', src, alt: label, title: label })
+            : h('span', { className: 'dsh-side-edit-img-placeholder', title: label },
+              failed ? translate('edit.imageFailed') : translate('edit.imageLoading')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-side-edit-img-remove',
+            disabled,
+            title: translate('edit.removeImageTooltip'),
+            'aria-label': removeLabel,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => onRemove(item.key),
+          },
+          h('svg', {
+            viewBox: '0 0 12 12',
+            width: 10,
+            height: 10,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+      }
+
       function SkillEditorTextarea({
-        sessionId, draft, onChange, onCancel, onSave, disabled, canSave, error,
+        sessionId, draft, keptImages, loadImage, onRemoveImage, onChange, onCancel, onSave, disabled, canSave, error,
         diskChanges, notifyLlm, onToggleNotify,
       }) {
         const textareaRef = React.useRef(null);
@@ -5958,6 +6192,19 @@ window.__ModuleLoader__.load({
             : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
 
         return h('div', { className: 'dsh-side-user-editor' },
+          Array.isArray(keptImages) && keptImages.length > 0
+            ? h('div', {
+              className: 'dsh-side-edit-images',
+              role: 'group',
+              'aria-label': translate('edit.attachedImages'),
+            }, keptImages.map((item) => h(EditableImageThumb, {
+              key: item.key,
+              item,
+              loadImage,
+              disabled,
+              onRemove: onRemoveImage,
+            })))
+            : null,
           h('textarea', {
             ref: textareaRef,
             className: 'dsh-side-user-editor-textarea',
@@ -6047,6 +6294,7 @@ window.__ModuleLoader__.load({
         const [editing, setEditing] = React.useState(false);
         const [draft, setDraft] = React.useState('');
         const [preservedPrefix, setPreservedPrefix] = React.useState('');
+        const [keptImages, setKeptImages] = React.useState([]);
         const [busy, setBusy] = React.useState(false);
         const [error, setError] = React.useState('');
         const [copied, setCopied] = React.useState(false);
@@ -6083,6 +6331,7 @@ window.__ModuleLoader__.load({
         }, [editing, sessionId, data.seq, node]);
 
         const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
+        const initialImages = React.useMemo(() => extractEditableImages(data.content), [data.content]);
         const prepared = React.useMemo(() => ({
           text: parts.text,
           attachments: parts.attachments,
@@ -6109,6 +6358,7 @@ window.__ModuleLoader__.load({
             setPreservedPrefix('');
             setDraft(raw);
           }
+          setKeptImages(initialImages);
           setError('');
           setDiskChanges(null);
           setNotifyLlm(true);
@@ -6118,15 +6368,21 @@ window.__ModuleLoader__.load({
         const handleCancel = () => {
           restoreEditFocus.current = true;
           setEditing(false);
+          setKeptImages([]);
           setDiskChanges(null);
           setError('');
+        };
+
+        const handleRemoveImage = (imageKey) => {
+          setKeptImages((prev) => prev.filter((item) => item.key !== imageKey));
+          if (error) setError('');
         };
 
         const handleSaveAndSend = async () => {
           if (busy) return;
           const trimmedDraft = draft.trim();
           const combined = preservedPrefix ? `${preservedPrefix}${trimmedDraft}` : trimmedDraft;
-          if (!combined.trim()) return;
+          if (!combined.trim() && keptImages.length === 0) return;
           if (running) {
             setError(translate('edit.busyError'));
             return;
@@ -6141,8 +6397,10 @@ window.__ModuleLoader__.load({
               targetTurn,
               newText: combined,
               notifyLlm,
+              keptImages: keptImages.map((item) => item.attachment),
             });
             setEditing(false);
+            setKeptImages([]);
             setDiskChanges(null);
           } catch (err) {
             if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -6170,12 +6428,13 @@ window.__ModuleLoader__.load({
         if (editing) {
           return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
             h(SkillEditorTextarea, {
-              key: sessionId, sessionId, draft, error,
+              key: sessionId, sessionId, draft, keptImages, loadImage, error,
               disabled: busy,
-              canSave: Boolean(draft.trim() || preservedPrefix),
+              canSave: Boolean(draft.trim() || preservedPrefix || keptImages.length > 0),
               diskChanges,
               notifyLlm,
               onToggleNotify: setNotifyLlm,
+              onRemoveImage: handleRemoveImage,
               onChange: (text) => {
                 setDraft(text);
                 if (error) setError('');
@@ -6208,7 +6467,7 @@ window.__ModuleLoader__.load({
               : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
                 h('rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }),
                 h('path', { d: 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5' }))),
-            !readOnly && isLatestUserTurn && parts.text
+            !readOnly && isLatestUserTurn && (parts.text || initialImages.length > 0)
               ? h('button', {
                 ref: editButtonRef,
                 type: 'button',
@@ -6385,6 +6644,11 @@ window.__ModuleLoader__.load({
         wireOptional(['uiWorkspace'], (scope) => {
           controller.setUiWorkspace(scope.uiWorkspace);
           scope.effect(() => () => controller.setUiWorkspace(null), 'dsh-side: workspace service');
+        });
+
+        wireOptional(['fileUpload'], (scope) => {
+          controller.setFileUpload(scope.fileUpload);
+          scope.effect(() => () => controller.setFileUpload(null), 'dsh-side: fileUpload service');
         });
 
         if (typeof ctx.sidebarRight?.registerCloseHandler === 'function') {

@@ -1162,6 +1162,77 @@ export const DSH_SIDE_STYLES = `
   box-sizing: border-box;
 }
 
+.dsh-side-edit-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dsh-side-edit-img-item {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.1));
+}
+
+.dsh-side-edit-img-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dsh-side-edit-img-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 4px;
+  box-sizing: border-box;
+  font-size: 11px;
+  text-align: center;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.dsh-side-edit-img-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 50%;
+  background: rgba(18, 18, 20, 0.78);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color 110ms ease, transform 90ms ease;
+}
+
+.dsh-side-edit-img-remove:hover:not(:disabled) {
+  background: var(--dsw-alias-state-error-primary, #ef4444);
+  border-color: transparent;
+}
+
+.dsh-side-edit-img-remove:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+.dsh-side-edit-img-remove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .dsh-side-user-editor-textarea {
   width: 100%;
   min-height: 54px;

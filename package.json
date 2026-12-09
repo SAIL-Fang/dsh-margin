@@ -1,6 +1,6 @@
 {
   "name": "dsh-margin",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "description": "Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
   "license": "MIT",
@@ -60,6 +60,7 @@
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-resources",
+        "@deepseek-ai/dsh-client-file-upload",
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-ui-renderer",
         "@deepseek-ai/dsh-client-ui-layout",

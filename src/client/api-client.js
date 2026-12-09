@@ -73,11 +73,25 @@ export function resolveActiveLocaleCode(ctx) {
   }
 }
 
+export function uint8ArrayToBase64(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString('base64');
+  }
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < view.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, view.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export class SideClientController {
   constructor(ctx) {
     this.ctx = ctx;
     this.conversation = typeof ctx.get === 'function' ? (ctx.get('conversation') || null) : null;
     this.uiWorkspace = typeof ctx.get === 'function' ? (ctx.get('uiWorkspace') || null) : null;
+    this.fileUpload = typeof ctx.get === 'function' ? (ctx.get('fileUpload') || null) : (ctx.fileUpload || null);
     this.bundles = new Map();
     this.loading = new Set();
     this.listeners = new Set();
@@ -204,6 +218,10 @@ export class SideClientController {
   setUiWorkspace(service) {
     this.uiWorkspace = service || null;
     this._notify();
+  }
+
+  setFileUpload(service) {
+    this.fileUpload = service || null;
   }
 
   subscribe(listener) {
@@ -788,11 +806,67 @@ export class SideClientController {
     }
   }
 
-  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm }) {
-    const trimmed = typeof newText === 'string' ? newText.trim() : '';
-    if (!sessionId || !trimmed) {
-      throw new Error('Message text must not be empty');
+  async _prepareKeptImageParts(sessionId, session, keptImages) {
+    if (typeof session.readAttachment !== 'function') {
+      throw new Error('Session attachment reader unavailable');
     }
+    const uploader = this.fileUpload
+      || (typeof this.ctx.get === 'function' ? this.ctx.get('fileUpload') : this.ctx.fileUpload);
+    const snap = typeof session.getSnapshot === 'function' ? session.getSnapshot() : null;
+    const isSubagent = Boolean(snap?.subagent);
+    const canUpload = !isSubagent
+      && Boolean(uploader && typeof uploader.uploadImage === 'function')
+      && typeof Blob === 'function';
+
+    const parts = [];
+    for (const attachment of keptImages) {
+      const readRes = await session.readAttachment(attachment);
+      if (!readRes?.ok || !readRes.value?.data) {
+        throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+      }
+      const bytes = readRes.value.data;
+      const resolved = readRes.value.attachment || attachment;
+      const mediaType = resolved.mediaType || attachment.mediaType;
+      const rawName = attachment.name ?? resolved.name;
+      const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+      if (canUpload) {
+        const blob = new Blob([bytes], { type: mediaType });
+        const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+        if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+          throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+        }
+        parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+      } else {
+        parts.push({
+          type: 'image',
+          mediaType,
+          data: uint8ArrayToBase64(bytes),
+          ...(name ? { name } : {}),
+        });
+      }
+    }
+    return parts;
+  }
+
+  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [] }) {
+    const trimmed = typeof newText === 'string' ? newText.trim() : '';
+    const images = Array.isArray(keptImages)
+      ? keptImages.filter((item) => item && typeof item === 'object')
+      : [];
+    if (!sessionId || (!trimmed && images.length === 0)) {
+      throw new Error('Message content must not be empty');
+    }
+
+    const binding = this.ctx.sessions?.binding?.(sessionId);
+    let imageParts = [];
+    if (images.length > 0) {
+      if (!binding?.session || typeof binding.session.prompt !== 'function') {
+        throw new Error('Session binding unavailable');
+      }
+      // Read/stage kept images BEFORE rewinding so a read/upload failure never drops the original turn.
+      imageParts = await this._prepareKeptImageParts(sessionId, binding.session, images);
+    }
+
     let result;
     try {
       result = await this._post({
@@ -821,18 +895,33 @@ export class SideClientController {
       hiddenTurns: mergedHidden,
     });
 
+    const activeBinding = this.ctx.sessions?.binding?.(sessionId) || binding;
+    if (imageParts.length > 0) {
+      if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
+        const promptContent = [
+          ...imageParts,
+          ...(trimmed ? [{ type: 'text', text: trimmed }] : []),
+        ];
+        const promptRes = await activeBinding.session.prompt(promptContent, 'queue');
+        if (!promptRes?.ok) {
+          throw new Error(promptRes?.error?.message || 'Failed to send edited message');
+        }
+        return result;
+      }
+      throw new Error('Session binding unavailable');
+    }
+
     const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
-    const binding = this.ctx.sessions?.binding?.(sessionId);
-    if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+    if (convService && typeof convService.sendSession === 'function' && activeBinding?.session) {
       const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
-      const outcome = await orig(binding.session, trimmed, [], 'queue');
+      const outcome = await orig(activeBinding.session, trimmed, [], 'queue');
       if (outcome && outcome.kind === 'error') {
         throw new Error('Failed to send edited message');
       }
       return result;
     }
-    if (binding?.session && typeof binding.session.prompt === 'function') {
-      const promptRes = await binding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
+    if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
+      const promptRes = await activeBinding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
       if (!promptRes?.ok) {
         throw new Error(promptRes?.error?.message || 'Failed to send edited message');
       }

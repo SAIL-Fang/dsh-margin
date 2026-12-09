@@ -184,6 +184,11 @@ export function createClientPlugin(React, ReactDOM = null) {
       scope.effect(() => () => controller.setUiWorkspace(null), 'dsh-side: workspace service');
     });
 
+    wireOptional(['fileUpload'], (scope) => {
+      controller.setFileUpload(scope.fileUpload);
+      scope.effect(() => () => controller.setFileUpload(null), 'dsh-side: fileUpload service');
+    });
+
     if (typeof ctx.sidebarRight?.registerCloseHandler === 'function') {
       ctx.effect(() => ctx.sidebarRight.registerCloseHandler(SIDE_CHAT_KIND, (_sessionId, tab) => {
         const parsed = parseSideChatAddress(tab?.contentId);

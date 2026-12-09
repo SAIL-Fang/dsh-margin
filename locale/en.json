@@ -2,6 +2,6 @@
   "meta": {
     "title": "dsh-margin",
     "description": "Inline text selection annotations, latest-message in-place editing (with /skill completion and image preservation), visual document preview annotations for PPT/Word/PDF/Image/HTML, Codex-style sidebar forked chat, and Cmd+F in-session search.",
-    "detail": "docs/DETAIL.md"
+    "detail": "README.md"
   }
 }

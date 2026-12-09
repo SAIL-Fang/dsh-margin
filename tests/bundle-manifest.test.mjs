@@ -20,13 +20,16 @@ test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy D
   assert.equal(pkg.dsh?.client?.platform, 'web');
   assert.ok(Array.isArray(pkg.dsh?.client?.inject) && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'));
 
-  for (const localeFile of ['locale/en.json', 'locale/zh.json']) {
+  for (const [localeFile, expectedDetail] of [
+    ['locale/en.json', 'README.md'],
+    ['locale/zh.json', 'README.zh.md'],
+  ]) {
     const loc = JSON.parse(readFileSync(path.join(rootDir, localeFile), 'utf8'));
     assert.ok(loc.meta?.title && loc.meta.title.length > 0);
     assert.ok(loc.meta?.description && loc.meta.description.length > 20);
-    assert.ok(loc.meta?.detail && loc.meta.detail.endsWith('.md'));
+    assert.equal(loc.meta?.detail, expectedDetail);
     const detailText = readFileSync(path.join(rootDir, loc.meta.detail), 'utf8').trim();
-    assert.match(detailText, /^!\[[^\]]+\]\(preview\.svg\)$/);
+    assert.match(detailText, /!\[[^\]]+\]\(assets\/screenshots\/01-inline-annotations\.png\)/);
   }
 
   const iconStat = statSync(path.join(rootDir, 'icon.svg'));
@@ -41,9 +44,6 @@ test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy D
     const shotStat = statSync(path.join(rootDir, rel));
     assert.ok(shotStat.size > 10 * 1024);
   }
-  const previewSvg = readFileSync(path.join(rootDir, 'docs/preview.svg'), 'utf8');
-  assert.match(previewSvg, /viewBox="0 0 640 300"/);
-  assert.doesNotMatch(previewSvg, /<(text|script|style|foreignObject)\b/i);
 });
 
 test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/resources, and disposes cleanly', () => {

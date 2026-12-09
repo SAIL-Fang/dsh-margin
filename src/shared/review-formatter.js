@@ -1,3 +1,8 @@
+import {
+  formatVisualLocationLine,
+  normalizeVisualMeta,
+} from './visual-annotation.js';
+
 const TAG_LABELS = {
   zh: {
     comment: '注释',
@@ -106,16 +111,71 @@ export function formatAttachedAnnotationsForSend(annotations, userText = '', opt
     ? `[附带 ${list.length} 条注释]`
     : `[Attached ${list.length} annotation${list.length === 1 ? '' : 's'}]`;
 
+  const attachedImageGroups = options.attachedImageGroups instanceof Set
+    ? options.attachedImageGroups
+    : new Set(Array.isArray(options.attachedImageGroups) ? options.attachedImageGroups : []);
+
   const blocks = list.map((item, idx) => {
     const tag = item.tag || 'comment';
+    const visual = normalizeVisualMeta(item.anchor?.visual);
     const sourceLabel = item.anchor?.label ? String(item.anchor.label).trim() : '';
     const metaParts = [];
     if (tag !== 'comment') metaParts.push(getTagLabel(tag, lang));
     if (sourceLabel) metaParts.push(sourceLabel);
     const headerSuffix = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+    const comment = String(item.comment || '').trim();
+
+    if (visual) {
+      const locationLine = formatVisualLocationLine(visual, lang);
+      const excerptText = visual.excerpt || (item.selectedText && !item.selectedText.startsWith('[') ? item.selectedText : '');
+      const quote = formatBlockquote(excerptText);
+      const hasAttachedImage = Boolean(visual.imageGroupKey && attachedImageGroups.has(visual.imageGroupKey));
+      const lines = [`${idx + 1}.${headerSuffix}`];
+      if (lang === 'zh') {
+        if (locationLine) lines.push(`文件位置：${locationLine}`);
+        if (visual.selector) {
+          lines.push(`DOM 选择器：${visual.selector}${visual.tag && visual.tag !== visual.selector ? ` (${visual.tag})` : ''}`);
+        }
+        if (Array.isArray(visual.matchedSelectors) && visual.matchedSelectors.length > 0) {
+          const extras = visual.matchedSelectors.filter((s) => s !== visual.selector);
+          if (extras.length > 0) {
+            lines.push(`框内覆盖元素：${extras.join(', ')}`);
+          }
+        }
+        if (quote) lines.push(`${visual.kind === 'html' && visual.selectionMode === 'element' ? '元素内容' : '框内文字'}：\n${quote}`);
+        if (visual.htmlSnippet) {
+          lines.push(`局部 HTML：\`${visual.htmlSnippet.replace(/\s+/g, ' ').replace(/`/g, "'").slice(0, 420)}\``);
+        }
+        if (hasAttachedImage) {
+          lines.push(`标注图：见附带标注图（蓝框标号 #${idx + 1}）`);
+        }
+        if (comment) lines.push(`用户评论：${comment}`);
+        return lines.join('\n');
+      }
+
+      if (locationLine) lines.push(`File location: ${locationLine}`);
+      if (visual.selector) {
+        lines.push(`DOM selector: ${visual.selector}${visual.tag && visual.tag !== visual.selector ? ` (${visual.tag})` : ''}`);
+      }
+      if (Array.isArray(visual.matchedSelectors) && visual.matchedSelectors.length > 0) {
+        const extras = visual.matchedSelectors.filter((s) => s !== visual.selector);
+        if (extras.length > 0) {
+          lines.push(`Elements in region: ${extras.join(', ')}`);
+        }
+      }
+      if (quote) lines.push(`${visual.kind === 'html' && visual.selectionMode === 'element' ? 'Element text' : 'Text in region'}:\n${quote}`);
+      if (visual.htmlSnippet) {
+        lines.push(`HTML snippet: \`${visual.htmlSnippet.replace(/\s+/g, ' ').replace(/`/g, "'").slice(0, 420)}\``);
+      }
+      if (hasAttachedImage) {
+        lines.push(`Annotated image: see attached screenshot (blue marker #${idx + 1})`);
+      }
+      if (comment) lines.push(`User comment: ${comment}`);
+      return lines.join('\n');
+    }
+
     const quote = formatBlockquote(item.selectedText || '');
     const contextSnippet = buildCompactContextWindow(item.selectedText, item.anchor);
-    const comment = String(item.comment || '').trim();
 
     if (lang === 'zh') {
       const lines = [`${idx + 1}.${headerSuffix}`];
@@ -160,10 +220,26 @@ export function parseAttachedAnnotationsBlock(blockText) {
     const quoteLines = [];
     let comment = '';
     let context = '';
+    let location = '';
+    let selector = '';
     let mode = '';
     for (const line of rest.split('\n')) {
-      if (/^(?:所选文本|Selected text)[：:]\s*$/.test(line.trim())) {
+      if (/^(?:所选文本|Selected text|框内文字|Text in region|元素内容|Element text)[：:]\s*$/.test(line.trim())) {
         mode = 'quote';
+        continue;
+      }
+      if (/^(?:文件位置|File location)[：:]/.test(line)) {
+        mode = 'meta';
+        location = line.replace(/^(?:文件位置|File location)[：:]\s*/, '').trim();
+        continue;
+      }
+      if (/^(?:DOM 选择器|DOM selector)[：:]/.test(line)) {
+        mode = 'meta';
+        selector = line.replace(/^(?:DOM 选择器|DOM selector)[：:]\s*/, '').trim();
+        continue;
+      }
+      if (/^(?:局部 HTML|HTML snippet|标注图|Annotated image|框内覆盖元素|Elements in region)[：:]/.test(line)) {
+        mode = 'meta';
         continue;
       }
       if (/^(?:周边上下文|Surrounding context)[：:]/.test(line)) {
@@ -183,10 +259,13 @@ export function parseAttachedAnnotationsBlock(blockText) {
       }
     }
 
+    const selectedText = quoteLines.join('\n').trim() || [selector, location].filter(Boolean).join(' · ');
     items.push({
       index: Number.isFinite(index) && index > 0 ? index : items.length + 1,
       source,
-      selectedText: quoteLines.join('\n').trim(),
+      selectedText,
+      location,
+      selector,
       context,
       comment: comment.trim(),
     });

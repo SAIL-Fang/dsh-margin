@@ -94,8 +94,11 @@ export function createSentNotesUserText(React, ReactDOM, { translate }) {
           h('div', { className: 'dsh-side-dock-num' }, `${idx + 1}.`),
           h('div', { className: 'dsh-side-dock-content' },
             h('div', { className: 'dsh-side-dock-label' },
-              translate('dock.selectedText'),
+              item.selector ? translate('dock.htmlElement') : (item.location ? translate('dock.visualRegion') : translate('dock.selectedText')),
               item.source ? h('span', { className: 'dsh-side-dock-source' }, item.source) : null),
+            item.location
+              ? h('div', { className: 'dsh-side-sent-location' }, item.location)
+              : null,
             h('div', { className: 'dsh-side-dock-selected', style: { cursor: 'default' } }, item.selectedText),
             item.comment
               ? h(React.Fragment, null,

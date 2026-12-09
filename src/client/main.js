@@ -19,6 +19,9 @@ import { createHeaderActions } from './header-actions.js';
 import { createComposerNotesDock } from './composer-dock.js';
 import { createSentNotesUserText } from './sent-notes-node.js';
 import { createEditableUserMessageNodeView } from './editable-user-node.js';
+import { createAnnotatableHtmlBody, parseSessionFileResourceAddress } from './html-preview.js';
+import { createDocumentAnnotateAction } from './document-annotate.js';
+import { HTML_ANNOTATE_PREVIEW_ID } from '../shared/visual-annotation.js';
 import { matchAttachedAnnotationsBlock } from '../shared/review-formatter.js';
 
 function waitForAbort(signal) {
@@ -141,6 +144,12 @@ export function createClientPlugin(React, ReactDOM = null) {
       translate,
     });
     const EditableUserMessageNodeView = createEditableUserMessageNodeView(React, {
+      ctx, controller, translate,
+    });
+    const AnnotatableHtmlBody = createAnnotatableHtmlBody(React, {
+      translate,
+    });
+    const DocumentAnnotateAction = createDocumentAnnotateAction(React, ReactDOM, {
       ctx, controller, translate,
     });
 
@@ -304,6 +313,31 @@ export function createClientPlugin(React, ReactDOM = null) {
       order: 99,
       locale: LOCALE_NS,
     }, ComposerNotesDock));
+
+    ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
+      name: 'sidebar.right.tab.document',
+      key: HTML_ANNOTATE_PREVIEW_ID,
+      priority: -10,
+      locale: LOCALE_NS,
+      inject: () => ({
+        readRelated: (address, relativePath, signal) => {
+          const parsed = parseSessionFileResourceAddress(address);
+          const remoteSvc = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote;
+          const wsFiles = remoteSvc?.workspaceFiles;
+          if (!parsed || typeof wsFiles?.readBytes !== 'function') {
+            return Promise.resolve({ ok: false });
+          }
+          return wsFiles.readBytes(parsed.sessionId, relativePath, { baseFile: parsed.path }, signal);
+        },
+      }),
+    }, AnnotatableHtmlBody));
+
+    ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
+      name: 'sidebar.right.tab.document.actions',
+      id: 'dsh-side-doc-annotate',
+      order: 10,
+      locale: LOCALE_NS,
+    }, DocumentAnnotateAction));
 
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({
       name: 'shell.overlay',

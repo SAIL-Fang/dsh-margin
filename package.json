@@ -1,8 +1,8 @@
 {
   "name": "dsh-margin",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
-  "description": "Codex-style sidebar forked chat, inline text selection annotations, latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
+  "description": "Codex-style sidebar forked chat, inline text & visual document annotations (PPT/PDF/Image/HTML), latest-message in-place editing, and Cmd+F in-session search for DeepSeek Harness.",
   "license": "MIT",
   "author": "SAIL-Fang",
   "homepage": "https://github.com/SAIL-Fang/dsh-margin#readme",
@@ -67,6 +67,7 @@
         "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }

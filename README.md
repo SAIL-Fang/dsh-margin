@@ -28,6 +28,11 @@ English | [中文](README.zh.md)
    - Press `Cmd+F` (macOS) or `Ctrl+F` (Windows/Linux) in the main chat or side chat to open a floating find bar.
    - Press `Enter` to search and jump (`Shift+Enter` / `Cmd+G` / `F3` for previous/next, `Aa` for case sensitivity, `Esc` to close), highlighted non-destructively via `CSS.highlights`.
 
+5. **Visual Document Preview Annotations (PPT / Word / PDF / Image / Local HTML)**
+   - Adds a Codex-style **Annotate** toggle to the right-sidebar Document Preview toolbar.
+   - Click anywhere to pin a note (or snap directly to an HTML element), drag to draw a custom screenshot-style region box with four-corner resize handles, and hold `Space` to temporarily interact with or scroll the page.
+   - Merges seamlessly into the `[💬 N annotations ×]` composer dock, automatically extracts file path, page/coordinates, enclosed text, and HTML DOM selectors/snippets, and attaches a numbered full-page annotated screenshot (with a one-click toggle) so multimodal models see exactly what you marked.
+
 ## Install
 
 ### Option 1: From GitHub (no build step required)

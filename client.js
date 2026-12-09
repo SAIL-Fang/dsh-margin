@@ -213,6 +213,233 @@ window.__ModuleLoader__.load({
       return { start, end, strategy: 'normalized' };
     }
 
+    // ---- src/shared/visual-annotation.js ----
+    const HTML_ANNOTATE_PREVIEW_ID = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html';
+
+    const PDF_LIKE_EXTENSIONS = new Set(['pdf', 'ppt', 'pptx', 'doc', 'docx']);
+    const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg']);
+    const HTML_EXTENSIONS = new Set(['html', 'htm']);
+    function extractFileExtension(filePath) {
+      if (typeof filePath !== 'string') return '';
+      const normalized = filePath.replace(/\\/g, '/').split(/[?#]/)[0];
+      const base = normalized.slice(normalized.lastIndexOf('/') + 1);
+      const dot = base.lastIndexOf('.');
+      if (dot <= 0 || dot === base.length - 1) return '';
+      return base.slice(dot + 1).toLowerCase();
+    }
+    function extractFileName(filePath) {
+      if (typeof filePath !== 'string') return '';
+      const normalized = filePath.replace(/\\/g, '/').split(/[?#]/)[0];
+      return normalized.slice(normalized.lastIndexOf('/') + 1) || normalized;
+    }
+    function classifyVisualDocumentKind(filePath) {
+      const ext = extractFileExtension(filePath);
+      if (PDF_LIKE_EXTENSIONS.has(ext)) return 'pdf';
+      if (IMAGE_EXTENSIONS.has(ext)) return 'image';
+      if (HTML_EXTENSIONS.has(ext)) return 'html';
+      return null;
+    }
+
+    function clampUnit(value, fallback = 0) {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return fallback;
+      return Math.max(0, Math.min(1, Math.round(num * 10000) / 10000));
+    }
+
+    function roundPx(value) {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return 0;
+      return Math.round(num * 10) / 10;
+    }
+
+    function clipText(value, maxLen) {
+      if (typeof value !== 'string') return '';
+      const trimmed = value.replace(/\r\n/g, '\n').trim();
+      return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+    }
+    function normalizeVisualMeta(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const kind = raw.kind === 'pdf' || raw.kind === 'image' || raw.kind === 'html' ? raw.kind : null;
+      if (!kind) return null;
+
+      const filePath = clipText(raw.filePath, 1024);
+      const fileName = clipText(raw.fileName, 256) || extractFileName(filePath);
+      const mode = raw.mode === 'point' ? 'point' : 'region';
+      const selectionMode = raw.selectionMode === 'element' || raw.selectionMode === 'custom' || raw.selectionMode === 'point'
+        ? raw.selectionMode
+        : (mode === 'point' ? 'point' : (kind === 'html' && raw.selector ? 'element' : 'custom'));
+
+      const rawRect = raw.rect && typeof raw.rect === 'object' ? raw.rect : {};
+      const rect = {
+        x: clampUnit(rawRect.x, 0),
+        y: clampUnit(rawRect.y, 0),
+        w: clampUnit(rawRect.w, 0),
+        h: clampUnit(rawRect.h, 0),
+      };
+      const rawPoint = raw.point && typeof raw.point === 'object' ? raw.point : {};
+      const point = {
+        x: clampUnit(rawPoint.x !== undefined ? rawPoint.x : rect.x + rect.w / 2, rect.x + rect.w / 2),
+        y: clampUnit(rawPoint.y !== undefined ? rawPoint.y : rect.y + rect.h / 2, rect.y + rect.h / 2),
+      };
+
+      let docRect;
+      if (raw.docRect && typeof raw.docRect === 'object') {
+        const dw = roundPx(raw.docRect.w);
+        const dh = roundPx(raw.docRect.h);
+        if (dw >= 0 && dh >= 0 && Number.isFinite(Number(raw.docRect.x)) && Number.isFinite(Number(raw.docRect.y))) {
+          docRect = {
+            x: roundPx(raw.docRect.x),
+            y: roundPx(raw.docRect.y),
+            w: dw,
+            h: dh,
+          };
+        }
+      }
+
+      const pageNum = Number(raw.page);
+      const page = Number.isSafeInteger(pageNum) && pageNum > 0 ? pageNum : undefined;
+      const selector = clipText(raw.selector, 400);
+      const tag = clipText(raw.tag, 160);
+      const htmlSnippet = clipText(raw.htmlSnippet, 600);
+      const excerpt = clipText(raw.excerpt, 1200);
+      const matchedSelectors = Array.isArray(raw.matchedSelectors)
+        ? [...new Set(raw.matchedSelectors.map((s) => clipText(s, 240)).filter(Boolean))].slice(0, 6)
+        : [];
+      const imageGroupKey = clipText(raw.imageGroupKey, 1200)
+        || (kind === 'pdf' && filePath && page ? `pdf:${filePath}:${page}` : (kind === 'image' && filePath ? `image:${filePath}` : ''));
+
+      const result = {
+        kind,
+        filePath,
+        fileName,
+        mode,
+        selectionMode,
+        rect,
+        point,
+      };
+      if (docRect) result.docRect = docRect;
+      if (page !== undefined) result.page = page;
+      if (selector) result.selector = selector;
+      if (tag) result.tag = tag;
+      if (matchedSelectors.length > 0) result.matchedSelectors = matchedSelectors;
+      if (htmlSnippet) result.htmlSnippet = htmlSnippet;
+      if (excerpt) result.excerpt = excerpt;
+      if (imageGroupKey) result.imageGroupKey = imageGroupKey;
+      return result;
+    }
+    function formatPercent(unit) {
+      return `${Math.round(clampUnit(unit, 0) * 100)}%`;
+    }
+    function buildVisualAnnotationLabel(visual, locale = 'zh') {
+      const norm = normalizeVisualMeta(visual);
+      if (!norm) return '';
+      const isZh = String(locale).toLowerCase().startsWith('zh');
+      const parts = [];
+      if (norm.fileName) parts.push(norm.fileName);
+      if (norm.kind === 'pdf' && norm.page) {
+        parts.push(isZh ? `第 ${norm.page} 页` : `Page ${norm.page}`);
+      } else if (norm.kind === 'html') {
+        if (norm.selectionMode === 'custom') {
+          parts.push(isZh ? '自定义选框' : 'Custom box');
+        } else if (norm.selector || norm.tag) {
+          parts.push((norm.selector || norm.tag).slice(0, 48));
+        } else {
+          parts.push(isZh ? '页面区域' : 'Page region');
+        }
+      } else if (norm.kind === 'image') {
+        parts.push(isZh ? '图片区域' : 'Image region');
+      }
+      return parts.join(' · ').slice(0, 120);
+    }
+    function buildVisualSelectedTextFallback(visual, locale = 'zh') {
+      const norm = normalizeVisualMeta(visual);
+      if (!norm) return '';
+      if (norm.excerpt) return norm.excerpt;
+      const isZh = String(locale).toLowerCase().startsWith('zh');
+      if (norm.kind === 'html' && norm.selectionMode === 'element' && norm.selector) {
+        return isZh ? `[HTML 元素 ${norm.selector}]` : `[HTML element ${norm.selector}]`;
+      }
+      const loc = norm.mode === 'point'
+        ? (isZh
+          ? `点 (${formatPercent(norm.point.x)}, ${formatPercent(norm.point.y)})`
+          : `Point (${formatPercent(norm.point.x)}, ${formatPercent(norm.point.y)})`)
+        : (isZh
+          ? `区域 (${formatPercent(norm.rect.x)}, ${formatPercent(norm.rect.y)}, ${formatPercent(norm.rect.w)}×${formatPercent(norm.rect.h)})`
+          : `Region (${formatPercent(norm.rect.x)}, ${formatPercent(norm.rect.y)}, ${formatPercent(norm.rect.w)}×${formatPercent(norm.rect.h)})`);
+      if (norm.kind === 'pdf' && norm.page) {
+        return isZh ? `[第 ${norm.page} 页 ${loc}]` : `[Page ${norm.page} ${loc}]`;
+      }
+      if (norm.kind === 'html') {
+        return isZh ? `[HTML 自定义选框 ${loc}]` : `[HTML custom region ${loc}]`;
+      }
+      if (norm.kind === 'image') {
+        return isZh ? `[图片 ${loc}]` : `[Image ${loc}]`;
+      }
+      return `[${loc}]`;
+    }
+    function formatVisualLocationLine(visual, locale = 'zh') {
+      const norm = normalizeVisualMeta(visual);
+      if (!norm) return '';
+      const isZh = String(locale).toLowerCase().startsWith('zh');
+      const parts = [];
+      if (norm.filePath) parts.push(norm.filePath);
+      else if (norm.fileName) parts.push(norm.fileName);
+
+      if (norm.kind === 'pdf' && norm.page) {
+        parts.push(isZh ? `第 ${norm.page} 页` : `Page ${norm.page}`);
+      }
+      if (norm.mode === 'point') {
+        parts.push(
+          isZh
+            ? `点击位置 (左 ${formatPercent(norm.point.x)}, 上 ${formatPercent(norm.point.y)})`
+            : `Point (left ${formatPercent(norm.point.x)}, top ${formatPercent(norm.point.y)})`,
+        );
+      } else {
+        const regionWord = norm.kind === 'html' && norm.selectionMode === 'custom'
+          ? (isZh ? '自定义选框' : 'Custom box')
+          : (isZh ? '区域' : 'Region');
+        parts.push(
+          isZh
+            ? `${regionWord} (左 ${formatPercent(norm.rect.x)}, 上 ${formatPercent(norm.rect.y)}, 宽 ${formatPercent(norm.rect.w)}, 高 ${formatPercent(norm.rect.h)})`
+            : `${regionWord} (left ${formatPercent(norm.rect.x)}, top ${formatPercent(norm.rect.y)}, width ${formatPercent(norm.rect.w)}, height ${formatPercent(norm.rect.h)})`,
+        );
+      }
+      return parts.join(' · ');
+    }
+    function isVisualAnnotation(annotation) {
+      return Boolean(annotation?.anchor?.visual && normalizeVisualMeta(annotation.anchor.visual));
+    }
+    function groupVisualAnnotationsForImageExport(annotations) {
+      const groups = new Map();
+      const list = Array.isArray(annotations) ? annotations : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const item = list[i];
+        const visual = normalizeVisualMeta(item?.anchor?.visual);
+        if (!visual) continue;
+        if (visual.kind !== 'pdf' && visual.kind !== 'image' && visual.kind !== 'html') continue;
+        if (!visual.imageGroupKey) continue;
+        let group = groups.get(visual.imageGroupKey);
+        if (!group) {
+          group = {
+            groupKey: visual.imageGroupKey,
+            kind: visual.kind,
+            filePath: visual.filePath,
+            fileName: visual.fileName,
+            page: visual.page,
+            items: [],
+          };
+          groups.set(visual.imageGroupKey, group);
+        }
+        group.items.push({
+          annotationId: item.id,
+          globalIndex: i + 1,
+          visual,
+          comment: item.comment || '',
+        });
+      }
+      return [...groups.values()];
+    }
+
     // ---- src/shared/review-formatter.js ----
     const TAG_LABELS = {
       zh: {
@@ -315,16 +542,71 @@ window.__ModuleLoader__.load({
         ? `[附带 ${list.length} 条注释]`
         : `[Attached ${list.length} annotation${list.length === 1 ? '' : 's'}]`;
 
+      const attachedImageGroups = options.attachedImageGroups instanceof Set
+        ? options.attachedImageGroups
+        : new Set(Array.isArray(options.attachedImageGroups) ? options.attachedImageGroups : []);
+
       const blocks = list.map((item, idx) => {
         const tag = item.tag || 'comment';
+        const visual = normalizeVisualMeta(item.anchor?.visual);
         const sourceLabel = item.anchor?.label ? String(item.anchor.label).trim() : '';
         const metaParts = [];
         if (tag !== 'comment') metaParts.push(getTagLabel(tag, lang));
         if (sourceLabel) metaParts.push(sourceLabel);
         const headerSuffix = metaParts.length > 0 ? ` (${metaParts.join(' · ')})` : '';
+        const comment = String(item.comment || '').trim();
+
+        if (visual) {
+          const locationLine = formatVisualLocationLine(visual, lang);
+          const excerptText = visual.excerpt || (item.selectedText && !item.selectedText.startsWith('[') ? item.selectedText : '');
+          const quote = formatBlockquote(excerptText);
+          const hasAttachedImage = Boolean(visual.imageGroupKey && attachedImageGroups.has(visual.imageGroupKey));
+          const lines = [`${idx + 1}.${headerSuffix}`];
+          if (lang === 'zh') {
+            if (locationLine) lines.push(`文件位置：${locationLine}`);
+            if (visual.selector) {
+              lines.push(`DOM 选择器：${visual.selector}${visual.tag && visual.tag !== visual.selector ? ` (${visual.tag})` : ''}`);
+            }
+            if (Array.isArray(visual.matchedSelectors) && visual.matchedSelectors.length > 0) {
+              const extras = visual.matchedSelectors.filter((s) => s !== visual.selector);
+              if (extras.length > 0) {
+                lines.push(`框内覆盖元素：${extras.join(', ')}`);
+              }
+            }
+            if (quote) lines.push(`${visual.kind === 'html' && visual.selectionMode === 'element' ? '元素内容' : '框内文字'}：\n${quote}`);
+            if (visual.htmlSnippet) {
+              lines.push(`局部 HTML：\`${visual.htmlSnippet.replace(/\s+/g, ' ').replace(/`/g, "'").slice(0, 420)}\``);
+            }
+            if (hasAttachedImage) {
+              lines.push(`标注图：见附带标注图（蓝框标号 #${idx + 1}）`);
+            }
+            if (comment) lines.push(`用户评论：${comment}`);
+            return lines.join('\n');
+          }
+
+          if (locationLine) lines.push(`File location: ${locationLine}`);
+          if (visual.selector) {
+            lines.push(`DOM selector: ${visual.selector}${visual.tag && visual.tag !== visual.selector ? ` (${visual.tag})` : ''}`);
+          }
+          if (Array.isArray(visual.matchedSelectors) && visual.matchedSelectors.length > 0) {
+            const extras = visual.matchedSelectors.filter((s) => s !== visual.selector);
+            if (extras.length > 0) {
+              lines.push(`Elements in region: ${extras.join(', ')}`);
+            }
+          }
+          if (quote) lines.push(`${visual.kind === 'html' && visual.selectionMode === 'element' ? 'Element text' : 'Text in region'}:\n${quote}`);
+          if (visual.htmlSnippet) {
+            lines.push(`HTML snippet: \`${visual.htmlSnippet.replace(/\s+/g, ' ').replace(/`/g, "'").slice(0, 420)}\``);
+          }
+          if (hasAttachedImage) {
+            lines.push(`Annotated image: see attached screenshot (blue marker #${idx + 1})`);
+          }
+          if (comment) lines.push(`User comment: ${comment}`);
+          return lines.join('\n');
+        }
+
         const quote = formatBlockquote(item.selectedText || '');
         const contextSnippet = buildCompactContextWindow(item.selectedText, item.anchor);
-        const comment = String(item.comment || '').trim();
 
         if (lang === 'zh') {
           const lines = [`${idx + 1}.${headerSuffix}`];
@@ -368,10 +650,26 @@ window.__ModuleLoader__.load({
         const quoteLines = [];
         let comment = '';
         let context = '';
+        let location = '';
+        let selector = '';
         let mode = '';
         for (const line of rest.split('\n')) {
-          if (/^(?:所选文本|Selected text)[：:]\s*$/.test(line.trim())) {
+          if (/^(?:所选文本|Selected text|框内文字|Text in region|元素内容|Element text)[：:]\s*$/.test(line.trim())) {
             mode = 'quote';
+            continue;
+          }
+          if (/^(?:文件位置|File location)[：:]/.test(line)) {
+            mode = 'meta';
+            location = line.replace(/^(?:文件位置|File location)[：:]\s*/, '').trim();
+            continue;
+          }
+          if (/^(?:DOM 选择器|DOM selector)[：:]/.test(line)) {
+            mode = 'meta';
+            selector = line.replace(/^(?:DOM 选择器|DOM selector)[：:]\s*/, '').trim();
+            continue;
+          }
+          if (/^(?:局部 HTML|HTML snippet|标注图|Annotated image|框内覆盖元素|Elements in region)[：:]/.test(line)) {
+            mode = 'meta';
             continue;
           }
           if (/^(?:周边上下文|Surrounding context)[：:]/.test(line)) {
@@ -391,10 +689,13 @@ window.__ModuleLoader__.load({
           }
         }
 
+        const selectedText = quoteLines.join('\n').trim() || [selector, location].filter(Boolean).join(' · ');
         items.push({
           index: Number.isFinite(index) && index > 0 ? index : items.length + 1,
           source,
-          selectedText: quoteLines.join('\n').trim(),
+          selectedText,
+          location,
+          selector,
           context,
           comment: comment.trim(),
         });
@@ -682,6 +983,21 @@ window.__ModuleLoader__.load({
         'dock.sendNow': '直接发送',
         'dock.openPanel': '管理全部',
         'dock.willAttachHint': '将在下次发送消息时自动附带',
+        'dock.visualRegion': '标注区域:',
+        'dock.htmlElement': '页面元素:',
+        'dock.attachAnnotatedImages': '附带整页标注图',
+        'docAnnotate.button': '批注',
+        'docAnnotate.htmlPreviewTitle': 'HTML（可批注）',
+        'docAnnotate.loadingHtml': '正在加载 HTML 预览…',
+        'docAnnotate.failedHtml': 'HTML 预览加载失败',
+        'docAnnotate.placeholder': '添加评论...',
+        'docAnnotate.tooltipPrefix': '点击任意位置即可添加批注，也可拖动选取区域。按住 ',
+        'docAnnotate.spaceKey': '空格键',
+        'docAnnotate.tooltipSuffix': ' 时可暂时操作页面。',
+        'docAnnotate.activeBanner': '批注模式：单击打点，拖动自由框选 · 空格操作页面 · Esc 退出',
+        'docAnnotate.htmlUnifiedBanner': '批注模式：单击选中元素，拖动自由框选 · 空格操作页面 · Esc 退出',
+        'docAnnotate.spaceHeldBanner': '松开空格键恢复批注',
+        'docAnnotate.switchToAnnotatableHtmlHint': '批注模式：可画框定位（切换到右上角「HTML（可批注）」可自动识别 DOM 元素）',
         'edit.button': '编辑',
         'edit.copy': '复制',
         'edit.copied': '已复制',
@@ -800,6 +1116,21 @@ window.__ModuleLoader__.load({
         'dock.sendNow': 'Send now',
         'dock.openPanel': 'View all',
         'dock.willAttachHint': 'Auto-attached to your next message',
+        'dock.visualRegion': 'Annotated region:',
+        'dock.htmlElement': 'Page element:',
+        'dock.attachAnnotatedImages': 'Attach annotated page image',
+        'docAnnotate.button': 'Annotate',
+        'docAnnotate.htmlPreviewTitle': 'HTML (Annotate)',
+        'docAnnotate.loadingHtml': 'Loading HTML preview…',
+        'docAnnotate.failedHtml': 'Failed to load HTML preview',
+        'docAnnotate.placeholder': 'Add comment...',
+        'docAnnotate.tooltipPrefix': 'Click anywhere to pin a note, or drag to select a region. Hold ',
+        'docAnnotate.spaceKey': 'Space',
+        'docAnnotate.tooltipSuffix': ' to interact with the page.',
+        'docAnnotate.activeBanner': 'Annotate: click to pin, drag for custom box · Hold Space to interact · Esc to exit',
+        'docAnnotate.htmlUnifiedBanner': 'Annotate: click to select element, drag for custom box · Hold Space to interact',
+        'docAnnotate.spaceHeldBanner': 'Release Space to resume annotating',
+        'docAnnotate.switchToAnnotatableHtmlHint': 'Annotate mode: drag to mark (switch viewer to "HTML (Annotate)" for DOM element inspection)',
         'edit.button': 'Edit',
         'edit.copy': 'Copy',
         'edit.copied': 'Copied',
@@ -2377,11 +2708,2326 @@ window.__ModuleLoader__.load({
       opacity: 0.35;
       cursor: default;
     }
+
+    /* Annotatable HTML preview frame */
+    .dsh-side-html-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 100%;
+      border: none;
+      background: #ffffff;
+    }
+
+    .dsh-side-html-status {
+      padding: 24px 16px;
+      font-size: 13px;
+      color: var(--dsw-alias-label-secondary, #6b7280);
+      text-align: center;
+    }
+
+    /* Document preview toolbar Annotate toggle (Codex-style) */
+    .dsh-side-doc-annotate-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+      background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08));
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .dsh-side-doc-annotate-btn:hover {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.16));
+      color: var(--dsw-alias-label-primary, inherit);
+    }
+
+    .dsh-side-doc-annotate-btn--active {
+      background: rgba(59, 130, 246, 0.18);
+      border-color: rgba(59, 130, 246, 0.55);
+      color: #3b82f6;
+    }
+
+    .dsh-side-doc-annotate-btn--active:hover {
+      background: rgba(59, 130, 246, 0.25);
+      color: #2563eb;
+    }
+
+    .dsh-side-doc-tooltip {
+      position: fixed;
+      z-index: 1350;
+      max-width: 296px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      background: #232325;
+      color: #f3f4f6;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+      font-size: 12.5px;
+      line-height: 1.5;
+      pointer-events: none;
+    }
+
+    .dsh-side-doc-kbd {
+      display: inline-block;
+      padding: 1px 6px;
+      margin: 0 2px;
+      border-radius: 5px;
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+
+    /* Transparent tracing paper overlay over document preview */
+    .dsh-side-doc-overlay {
+      position: fixed;
+      z-index: 1180;
+      cursor: crosshair;
+      overflow: hidden;
+      user-select: none;
+      touch-action: none;
+      background: rgba(59, 130, 246, 0.02);
+    }
+
+    .dsh-side-doc-overlay--passthrough {
+      pointer-events: none;
+      background: transparent;
+    }
+
+    .dsh-side-doc-banner {
+      position: absolute;
+      top: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 4;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(24, 24, 27, 0.84);
+      color: #f4f4f5;
+      font-size: 11.5px;
+      line-height: 1.3;
+      white-space: nowrap;
+      max-width: calc(100% - 20px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .dsh-side-doc-hover-box {
+      position: absolute;
+      pointer-events: none;
+      border: 1.5px dashed #3b82f6;
+      background: rgba(59, 130, 246, 0.09);
+      border-radius: 4px;
+      box-sizing: border-box;
+    }
+
+    .dsh-side-doc-hover-tag {
+      position: absolute;
+      top: -20px;
+      left: 0;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 10.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .dsh-side-doc-selection-box {
+      position: absolute;
+      pointer-events: none;
+      border: 1.5px solid #2563eb;
+      background: rgba(59, 130, 246, 0.1);
+      border-radius: 3px;
+      box-sizing: border-box;
+    }
+
+    .dsh-side-doc-selection-box--dim {
+      background: rgba(59, 130, 246, 0.06);
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.24);
+    }
+
+    .dsh-side-doc-selection-box--draft {
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.5) inset;
+    }
+
+    .dsh-side-doc-size-badge {
+      position: absolute;
+      top: -22px;
+      left: 0;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    .dsh-side-doc-resize-handle {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 2px solid #2563eb;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+      pointer-events: auto;
+      z-index: 3;
+    }
+
+    .dsh-side-doc-resize-handle--nw { top: -5px; left: -5px; cursor: nwse-resize; }
+    .dsh-side-doc-resize-handle--ne { top: -5px; right: -5px; cursor: nesw-resize; }
+    .dsh-side-doc-resize-handle--sw { bottom: -5px; left: -5px; cursor: nesw-resize; }
+    .dsh-side-doc-resize-handle--se { bottom: -5px; right: -5px; cursor: nwse-resize; }
+
+    .dsh-side-doc-draft-badge {
+      position: absolute;
+      top: -7px;
+      right: -7px;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: #3b82f6;
+      border: 2px solid #ffffff;
+      box-shadow: 0 2px 6px rgba(37, 99, 235, 0.45);
+    }
+
+    .dsh-side-doc-draft-point {
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      margin-left: -9px;
+      margin-top: -9px;
+      border-radius: 999px;
+      background: #3b82f6;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.28), 0 3px 10px rgba(37, 99, 235, 0.45);
+      pointer-events: none;
+    }
+
+    /* Saved visual markers clipped inside the preview viewport */
+    .dsh-side-doc-markers-clip {
+      position: fixed;
+      z-index: 1175;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .dsh-side-doc-saved-box {
+      position: absolute;
+      pointer-events: none;
+      border: 1.5px solid rgba(37, 99, 235, 0.85);
+      background: rgba(59, 130, 246, 0.13);
+      border-radius: 4px;
+      box-sizing: border-box;
+    }
+
+    .dsh-side-doc-saved-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      height: 22px;
+      padding: 0 5px;
+      border-radius: 999px;
+      border: 2px solid #ffffff;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.42);
+      transition: transform 100ms ease, background-color 100ms ease;
+    }
+
+    .dsh-side-doc-saved-pin:hover {
+      transform: translate(-50%, -50%) scale(1.1);
+      background: #1d4ed8;
+    }
+
+    .dsh-side-doc-capsule {
+      z-index: 1260;
+    }
+
+    .dsh-side-doc-capsule-tag {
+      flex-shrink: 0;
+      max-width: 130px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 3px 8px;
+      margin-left: 4px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+
+    .dsh-side-doc-marker-pop {
+      position: fixed;
+      z-index: 1270;
+      width: 260px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--dsw-alias-bg-layer-2, #262628);
+      color: var(--dsw-alias-label-primary, #f4f4f5);
+      border: 1px solid var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.14));
+      box-shadow: var(--dsw-elevation-prominent, 0 10px 28px rgba(0, 0, 0, 0.34));
+      font-size: 12.5px;
+    }
+
+    .dsh-side-doc-marker-pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+
+    .dsh-side-doc-marker-pop-src {
+      font-size: 11.5px;
+      color: var(--dsw-alias-label-secondary, #a1a1aa);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dsh-side-doc-marker-pop-body {
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.45;
+    }
+
+    .dsh-side-doc-marker-pop-excerpt {
+      color: var(--dsw-alias-label-secondary, #a1a1aa);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    /* Composer dock visual thumbnail & annotated image toggle */
+    .dsh-side-dock-thumb-wrap {
+      margin: 4px 0 6px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+      background: rgba(0, 0, 0, 0.04);
+      max-width: 220px;
+    }
+
+    .dsh-side-dock-thumb {
+      display: block;
+      width: 100%;
+      max-height: 128px;
+      object-fit: contain;
+    }
+
+    .dsh-side-dock-img-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--dsw-alias-label-secondary, inherit);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .dsh-side-dock-img-toggle input {
+      margin: 0;
+      accent-color: var(--dsw-alias-state-business-primary, #3b82f6);
+      cursor: pointer;
+    }
+
+    .dsh-side-sent-location {
+      font-size: 11.5px;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      margin: 2px 0 4px;
+      word-break: break-all;
+    }
     `;
+
+    // ---- src/client/html-preview.js ----
+    const HTML_PROBE_CHANNEL = 'dsh-margin-html-probe';
+
+    const HTML_MAX_ASSET_BYTES = 4 * 1024 * 1024;
+    const HTML_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+    const HTML_MAX_ASSETS = 64;
+    function parseSessionFileResourceAddress(address) {
+      if (typeof address !== 'string' || !address.startsWith('dsh-resource://file/session/')) {
+        return null;
+      }
+      const rest = address.slice('dsh-resource://file/session/'.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) return null;
+      try {
+        const sessionId = decodeURIComponent(rest.slice(0, slash));
+        const pathPart = rest.slice(slash + 1);
+        const decodedPath = pathPart
+          .split('/')
+          .map((seg) => decodeURIComponent(seg))
+          .join('/');
+        if (!sessionId) return null;
+        return { sessionId, path: decodedPath };
+      } catch {
+        return null;
+      }
+    }
+
+    function isRelativeHtmlAssetRef(reference) {
+      return typeof reference === 'string'
+        && reference.length > 0
+        && !/^(?:[a-z][a-z\d+.-]*:|[/\\#?])/iu.test(reference)
+        && !reference.includes('\0');
+    }
+
+    function decodeUtf8Strict(bytes) {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    }
+
+    function encodeUtf8Base64(text) {
+      const bytes = new TextEncoder().encode(text);
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    }
+    function buildHtmlProbeScript(probeId) {
+      const safeId = JSON.stringify(String(probeId || ''));
+      const safeChannel = JSON.stringify(HTML_PROBE_CHANNEL);
+      return `(function(){
+    if (window.__dshMarginHtmlProbeInstalled) return;
+    window.__dshMarginHtmlProbeInstalled = true;
+    var PROBE_ID = ${safeId};
+    var CHANNEL = ${safeChannel};
+
+    function isSimpleIdent(s) {
+      return typeof s === 'string' && /^[A-Za-z_-][A-Za-z0-9_-]{0,63}$/.test(s);
+    }
+
+    function escCss(s) {
+      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
+      return String(s).replace(/([^a-zA-Z0-9_-])/g, '\\\\$1');
+    }
+
+    function describeTag(el) {
+      if (!el || el.nodeType !== 1) return '';
+      var out = el.tagName.toLowerCase();
+      if (el.id && isSimpleIdent(el.id)) out += '#' + el.id;
+      if (typeof el.className === 'string' && el.className.trim()) {
+        var cls = el.className.trim().split(/\\s+/).filter(isSimpleIdent).slice(0, 2);
+        if (cls.length) out += '.' + cls.join('.');
+      }
+      return out;
+    }
+
+    function buildSelector(el) {
+      if (!el || el.nodeType !== 1) return '';
+      if (el.id && isSimpleIdent(el.id)) {
+        var byId = '#' + escCss(el.id);
+        try { if (document.querySelectorAll(byId).length === 1) return byId; } catch (e) {}
+      }
+      var parts = [];
+      var cur = el;
+      var depth = 0;
+      while (cur && cur.nodeType === 1 && cur !== document.documentElement && depth < 5) {
+        var tag = cur.tagName.toLowerCase();
+        if (cur.id && isSimpleIdent(cur.id)) {
+          parts.unshift('#' + escCss(cur.id));
+          break;
+        }
+        var seg = tag;
+        if (typeof cur.className === 'string' && cur.className.trim()) {
+          var cls = cur.className.trim().split(/\\s+/).filter(function(c) {
+            return isSimpleIdent(c) && !/^(active|hover|focus|selected|open|closed|show|hide)$/.test(c);
+          }).slice(0, 2);
+          if (cls.length) seg += '.' + cls.map(escCss).join('.');
+        }
+        var parent = cur.parentElement;
+        if (parent) {
+          var sameTag = [];
+          for (var i = 0; i < parent.children.length; i++) {
+            if (parent.children[i].tagName === cur.tagName) sameTag.push(parent.children[i]);
+          }
+          if (sameTag.length > 1) {
+            var idx = sameTag.indexOf(cur) + 1;
+            seg += ':nth-of-type(' + idx + ')';
+          }
+        }
+        parts.unshift(seg);
+        var candidate = parts.join(' > ');
+        try { if (document.querySelectorAll(candidate).length === 1) return candidate; } catch (e) {}
+        cur = parent;
+        depth++;
+      }
+      return parts.join(' > ');
+    }
+
+    function cleanText(raw, maxLen) {
+      return String(raw || '').replace(/\\s+/g, ' ').trim().slice(0, maxLen || 600);
+    }
+
+    function snippetOf(el) {
+      if (!el || el.nodeType !== 1) return '';
+      try {
+        var html = el.outerHTML || '';
+        return html.replace(/\\s+/g, ' ').trim().slice(0, 500);
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function viewportInfo() {
+      return {
+        width: window.innerWidth || document.documentElement.clientWidth || 1,
+        height: window.innerHeight || document.documentElement.clientHeight || 1,
+        scrollX: window.scrollX || 0,
+        scrollY: window.scrollY || 0,
+      };
+    }
+
+    function rectInfo(r) {
+      if (!r) return null;
+      return { x: r.left, y: r.top, w: r.width, h: r.height };
+    }
+
+    function inspectElementAt(x, y) {
+      var el = document.elementFromPoint(x, y);
+      if (!el || el === document.documentElement || el === document.body) {
+        return {
+          found: false,
+          selector: el ? el.tagName.toLowerCase() : '',
+          tag: el ? el.tagName.toLowerCase() : '',
+          text: '',
+          htmlSnippet: '',
+          rect: null,
+          viewport: viewportInfo(),
+        };
+      }
+      var r = el.getBoundingClientRect();
+      return {
+        found: true,
+        selector: buildSelector(el),
+        tag: describeTag(el),
+        text: cleanText(el.innerText || el.textContent, 800),
+        htmlSnippet: snippetOf(el),
+        rect: rectInfo(r),
+        viewport: viewportInfo(),
+      };
+    }
+
+    function inspectRegion(box) {
+      var vp = viewportInfo();
+      var bx1 = box.x, by1 = box.y, bx2 = box.x + box.w, by2 = box.y + box.h;
+      var boxArea = Math.max(1, box.w * box.h);
+      var all = document.body ? document.body.querySelectorAll('*') : [];
+      var bestEl = null;
+      var bestScore = -1;
+      var textPieces = [];
+      var seenText = new Set();
+      var matched = [];
+      var seenSel = new Set();
+
+      for (var i = 0; i < all.length && i < 2500; i++) {
+        var el = all[i];
+        var tagName = el.tagName;
+        if (tagName === 'SCRIPT' || tagName === 'STYLE' || tagName === 'NOSCRIPT' || tagName === 'META' || tagName === 'LINK') continue;
+        var r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) continue;
+        var ix = Math.max(0, Math.min(bx2, r.right) - Math.max(bx1, r.left));
+        var iy = Math.max(0, Math.min(by2, r.bottom) - Math.max(by1, r.top));
+        var inter = ix * iy;
+        if (inter <= 0) continue;
+
+        var elArea = Math.max(1, r.width * r.height);
+        var union = boxArea + elArea - inter;
+        var iou = inter / Math.max(1, union);
+        var coverageOfEl = inter / elArea;
+        if (iou > bestScore) {
+          bestScore = iou;
+          bestEl = el;
+        }
+
+        if (coverageOfEl >= 0.35 && matched.length < 16) {
+          var sel = buildSelector(el);
+          if (sel && !seenSel.has(sel)) {
+            seenSel.add(sel);
+            matched.push({ sel: sel, score: iou + coverageOfEl * 0.5 });
+          }
+        }
+
+        if (coverageOfEl >= 0.35 && el.children.length === 0) {
+          var t = cleanText(el.innerText || el.textContent, 240);
+          if (t && !seenText.has(t)) {
+            seenText.add(t);
+            textPieces.push(t);
+          }
+        }
+      }
+
+      if (!bestEl) {
+        bestEl = document.elementFromPoint(box.x + box.w / 2, box.y + box.h / 2);
+      }
+      if (textPieces.length === 0 && bestEl) {
+        var fallbackT = cleanText(bestEl.innerText || bestEl.textContent, 800);
+        if (fallbackT) textPieces.push(fallbackT);
+      }
+
+      matched.sort(function(a, b) { return b.score - a.score; });
+      var matchedSelectors = matched.slice(0, 6).map(function(m) { return m.sel; });
+      var combinedText = textPieces.join(' / ').slice(0, 1000);
+      var validEl = bestEl && bestEl !== document.documentElement && bestEl !== document.body ? bestEl : null;
+      var bestSel = validEl ? buildSelector(validEl) : '';
+      if (bestSel && matchedSelectors.indexOf(bestSel) === -1) {
+        matchedSelectors.unshift(bestSel);
+        matchedSelectors = matchedSelectors.slice(0, 6);
+      }
+      return {
+        found: Boolean(validEl || combinedText),
+        selector: bestSel,
+        tag: validEl ? describeTag(validEl) : '',
+        matchedSelectors: matchedSelectors,
+        text: combinedText,
+        htmlSnippet: validEl ? snippetOf(validEl) : '',
+        rect: validEl ? rectInfo(validEl.getBoundingClientRect()) : box,
+        docRect: { x: box.x + vp.scrollX, y: box.y + vp.scrollY, w: box.w, h: box.h },
+        viewport: vp,
+      };
+    }
+
+    function collectCssText() {
+      var chunks = [];
+      try {
+        var sheets = document.styleSheets || [];
+        for (var i = 0; i < sheets.length; i++) {
+          try {
+            var rules = sheets[i].cssRules;
+            if (!rules) continue;
+            for (var j = 0; j < rules.length; j++) {
+              var cssText = rules[j].cssText || '';
+              if (cssText && cssText.indexOf('@import') === -1) chunks.push(cssText);
+            }
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return chunks.join('\\n');
+    }
+
+    function captureViewportImage(cb) {
+      try {
+        var vp = viewportInfo();
+        var vw = Math.max(1, Math.round(vp.width));
+        var vh = Math.max(1, Math.round(vp.height));
+        var maxEdge = 1400;
+        var scale = Math.min(window.devicePixelRatio || 1, 2, maxEdge / Math.max(vw, vh));
+        var cw = Math.max(1, Math.round(vw * scale));
+        var ch = Math.max(1, Math.round(vh * scale));
+
+        var clone = document.documentElement.cloneNode(true);
+        var removeList = clone.querySelectorAll('script, noscript, iframe, object, embed, link[rel="stylesheet"]');
+        for (var i = 0; i < removeList.length; i++) {
+          removeList[i].remove();
+        }
+        var imgs = clone.querySelectorAll('img');
+        for (var k = 0; k < imgs.length; k++) {
+          var src = imgs[k].getAttribute('src') || '';
+          if (src && !/^data:/i.test(src)) {
+            imgs[k].removeAttribute('src');
+            imgs[k].setAttribute('style', (imgs[k].getAttribute('style') || '') + ';background:#e5e7eb;display:inline-block;');
+          }
+        }
+
+        var css = collectCssText();
+        var head = clone.querySelector('head');
+        if (!head) {
+          head = document.createElement('head');
+          clone.insertBefore(head, clone.firstChild);
+        }
+        if (css) {
+          var styleNode = document.createElement('style');
+          styleNode.textContent = css;
+          head.appendChild(styleNode);
+        }
+        var body = clone.querySelector('body');
+        if (body) {
+          var bodyBg = '';
+          try { bodyBg = window.getComputedStyle(document.body).backgroundColor || ''; } catch (e) {}
+          var prevStyle = body.getAttribute('style') || '';
+          body.setAttribute('style', prevStyle + ';margin:0;transform:translate(' + (-vp.scrollX) + 'px,' + (-vp.scrollY) + 'px);transform-origin:0 0;width:' + Math.max(vw, document.documentElement.scrollWidth || vw) + 'px;' + (bodyBg && bodyBg !== 'rgba(0, 0, 0, 0)' ? 'background-color:' + bodyBg + ';' : ''));
+        }
+
+        clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        var serialized = new XMLSerializer().serializeToString(clone);
+        var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + vw + '" height="' + vh + '">'
+          + '<foreignObject x="0" y="0" width="' + vw + '" height="' + vh + '">'
+          + serialized
+          + '</foreignObject></svg>';
+        var dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+
+        var img = new Image();
+        img.onload = function() {
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = cw;
+            canvas.height = ch;
+            var ctx2d = canvas.getContext('2d');
+            if (!ctx2d) { cb({ ok: false }); return; }
+            ctx2d.fillStyle = '#ffffff';
+            ctx2d.fillRect(0, 0, cw, ch);
+            ctx2d.drawImage(img, 0, 0, cw, ch);
+            var png = canvas.toDataURL('image/png');
+            cb({ ok: true, dataUrl: png, width: cw, height: ch, viewport: vp });
+          } catch (err) {
+            cb({ ok: false });
+          }
+        };
+        img.onerror = function() { cb({ ok: false }); };
+        img.src = dataUrl;
+      } catch (err) {
+        cb({ ok: false });
+      }
+    }
+
+    function querySelectors(items) {
+      var results = [];
+      if (!Array.isArray(items)) return results;
+      for (var i = 0; i < items.length; i++) {
+        var item = items[i];
+        if (!item || !item.selector) continue;
+        try {
+          var el = document.querySelector(item.selector);
+          if (el) {
+            results.push({ id: item.id, rect: rectInfo(el.getBoundingClientRect()) });
+          }
+        } catch (e) {}
+      }
+      return results;
+    }
+
+    window.addEventListener('message', function(ev) {
+      var msg = ev && ev.data;
+      if (!msg || msg.channel !== CHANNEL || msg.probeId !== PROBE_ID) return;
+      if (msg.type === 'hover' || msg.type === 'point') {
+        var hit = inspectElementAt(Number(msg.x) || 0, Number(msg.y) || 0);
+        window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'reply', reqId: msg.reqId, data: hit }, '*');
+      } else if (msg.type === 'region' && msg.rect) {
+        var reg = inspectRegion(msg.rect);
+        window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'reply', reqId: msg.reqId, data: reg }, '*');
+      } else if (msg.type === 'querySelectors') {
+        var list = querySelectors(msg.items);
+        window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'reply', reqId: msg.reqId, data: { items: list, viewport: viewportInfo() } }, '*');
+      } else if (msg.type === 'getViewport') {
+        window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'reply', reqId: msg.reqId, data: { viewport: viewportInfo() } }, '*');
+      } else if (msg.type === 'captureViewport') {
+        captureViewportImage(function(res) {
+          window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'reply', reqId: msg.reqId, data: res }, '*');
+        });
+      } else if (msg.type === 'wheel') {
+        window.scrollBy(Number(msg.deltaX) || 0, Number(msg.deltaY) || 0);
+      }
+    });
+
+    var scrollRaf = null;
+    function emitViewport() {
+      if (scrollRaf !== null) return;
+      scrollRaf = window.requestAnimationFrame(function() {
+        scrollRaf = null;
+        window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'viewport', viewport: viewportInfo() }, '*');
+      });
+    }
+    window.addEventListener('scroll', emitViewport, { passive: true, capture: true });
+    window.addEventListener('resize', emitViewport, { passive: true });
+    window.parent.postMessage({ channel: CHANNEL, probeId: PROBE_ID, type: 'ready', viewport: viewportInfo() }, '*');
+    })();`;
+    }
+    function injectHtmlProbeIntoSource(htmlSource, probeId) {
+      const probeTag = `<script data-dsh-margin-probe="1">${buildHtmlProbeScript(probeId)}</script>`;
+      const lower = htmlSource.toLowerCase();
+      const bodyClose = lower.lastIndexOf('</body>');
+      if (bodyClose !== -1) {
+        return `${htmlSource.slice(0, bodyClose)}${probeTag}${htmlSource.slice(bodyClose)}`;
+      }
+      const htmlClose = lower.lastIndexOf('</html>');
+      if (htmlClose !== -1) {
+        return `${htmlSource.slice(0, htmlClose)}${probeTag}${htmlSource.slice(htmlClose)}`;
+      }
+      return `${htmlSource}${probeTag}`;
+    }
+    function buildAnnotatableHtmlDocument(bundle, probeId) {
+      const rawHtml = decodeUtf8Strict(bundle.data);
+      const injectedHtml = injectHtmlProbeIntoSource(rawHtml, probeId);
+      const payload = encodeUtf8Base64(JSON.stringify({
+        html: injectedHtml,
+        assets: (bundle.assets || []).map((asset) => ({
+          kind: asset.kind,
+          reference: asset.reference,
+          text: decodeUtf8Strict(asset.data),
+        })),
+      }));
+      return `<!doctype html><meta charset="utf-8"><script>(()=>{
+    const bytes=data=>Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+    const text=data=>new TextDecoder('utf-8',{fatal:true}).decode(bytes(data));
+    const bundle=JSON.parse(text("${payload}"));
+    let html=bundle.html;
+    if(bundle.assets.length){
+      const parsed=new DOMParser().parseFromString(html,'text/html');
+      for(const asset of bundle.assets){
+        const isScript=asset.kind==='script';
+        const url=URL.createObjectURL(new Blob([asset.text],{type:isScript?'application/javascript':'text/css'}));
+        const attr=isScript?'src':'href';
+        for(const el of parsed.querySelectorAll(isScript?'script[src]':'link[rel~="stylesheet" i][href]')){
+          if(el.getAttribute(attr)===asset.reference)el.setAttribute(attr,url);
+        }
+      }
+      html='<!doctype html>'+parsed.documentElement.outerHTML;
+    }
+    document.open();document.write(html);document.close();
+    })()</script>`;
+    }
+
+    async function packAnnotatableHtml(data, readRelated, resourceAddress, addResource, signal) {
+      if (signal?.aborted) throw new Error('Aborted');
+      let total = data.byteLength;
+      if (total > HTML_MAX_TOTAL_BYTES) throw new Error('HTML package exceeds its total byte limit');
+      const htmlText = decodeUtf8Strict(data);
+      const template = document.createElement('template');
+      template.innerHTML = htmlText;
+      const assets = [];
+      if (template.content.querySelector('base[href]') !== null || typeof readRelated !== 'function') {
+        return { data, assets, dependencyAddresses: [] };
+      }
+
+      const seen = new Set();
+      const dependencyAddresses = [];
+      for (const el of template.content.querySelectorAll('script[src],link[href]')) {
+        const isScript = el.localName === 'script';
+        const type = (el.getAttribute('type') || '').trim().toLowerCase();
+        if (isScript && !['', 'text/javascript', 'application/javascript'].includes(type)) continue;
+        if (!isScript && !(el.getAttribute('rel') || '').toLowerCase().split(/\s+/u).includes('stylesheet')) continue;
+        const reference = el.getAttribute(isScript ? 'src' : 'href') || '';
+        const suffixIdx = reference.search(/[?#]/u);
+        const cleanPath = suffixIdx === -1 ? reference : reference.slice(0, suffixIdx);
+        if (!isRelativeHtmlAssetRef(reference) || !(isScript ? /\.js$/iu : /\.css$/iu).test(cleanPath)) continue;
+        const kind = isScript ? 'script' : 'stylesheet';
+        const key = `${kind}:${reference}`;
+        if (seen.has(key)) continue;
+        if (assets.length >= HTML_MAX_ASSETS) break;
+        if (signal?.aborted) throw new Error('Aborted');
+
+        try {
+          const result = await readRelated(resourceAddress, reference, signal);
+          if (signal?.aborted) throw new Error('Aborted');
+          if (result && result.ok && result.value?.data) {
+            const assetData = result.value.data;
+            if (assetData.byteLength <= HTML_MAX_ASSET_BYTES && total + assetData.byteLength <= HTML_MAX_TOTAL_BYTES) {
+              decodeUtf8Strict(assetData);
+              total += assetData.byteLength;
+              assets.push({ kind, reference, data: assetData });
+              seen.add(key);
+              if (result.value.absolutePath && typeof addResource === 'function') {
+                const parsed = parseSessionFileResourceAddress(resourceAddress);
+                if (parsed?.sessionId) {
+                  const encoded = result.value.absolutePath.split('/').map((seg) => encodeURIComponent(seg).replace(/%3A/gi, ':')).join('/');
+                  const depAddr = `dsh-resource://file/session/${encodeURIComponent(parsed.sessionId)}/${encoded}`;
+                  dependencyAddresses.push(depAddr);
+                  addResource(depAddr);
+                }
+              }
+            }
+          }
+        } catch {
+          // Keep rendering the main HTML even if a single optional relative asset cannot be read.
+        }
+      }
+      return { data, assets, dependencyAddresses };
+    }
+    function createAnnotatableHtmlBody(React, { translate }) {
+      const h = React.createElement;
+
+      return function AnnotatableHtmlBody({
+        content,
+        resourceAddress,
+        readRelated,
+        useTabInfo,
+        addResource,
+        setResources,
+      }) {
+        const tabInfo = typeof useTabInfo === 'function' ? useTabInfo() : { tab: { id: 'html', signal: undefined } };
+        const tab = tabInfo?.tab || { id: 'html', signal: undefined };
+        const data = content && content.kind === 'bytes' ? content.data : null;
+        const [frame, setFrame] = React.useState(null);
+        const probeIdRef = React.useRef(`probe-${Math.random().toString(36).slice(2, 10)}`);
+
+        React.useEffect(() => {
+          if (!data) {
+            setFrame(null);
+            return undefined;
+          }
+          const abortCtrl = new AbortController();
+          let blobUrl = null;
+          const probeId = `probe-${tab.id || 'tab'}-${Math.random().toString(36).slice(2, 8)}`;
+          probeIdRef.current = probeId;
+
+          void (async () => {
+            try {
+              const packed = await packAnnotatableHtml(data, readRelated, resourceAddress, addResource, abortCtrl.signal);
+              if (abortCtrl.signal.aborted) return;
+              const docHtml = buildAnnotatableHtmlDocument(packed, probeId);
+              blobUrl = URL.createObjectURL(new Blob([docHtml], { type: 'text/html' }));
+              setFrame({ data, url: blobUrl, probeId, failed: false });
+              if (typeof setResources === 'function') {
+                setResources(packed.dependencyAddresses);
+              }
+            } catch {
+              if (!abortCtrl.signal.aborted) {
+                setFrame({ data, url: null, probeId, failed: true });
+              }
+            }
+          })();
+
+          return () => {
+            abortCtrl.abort();
+            if (blobUrl) {
+              try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
+            }
+          };
+        }, [data, resourceAddress, readRelated, addResource, setResources, tab.id]);
+
+        if (!data) return null;
+        if (!frame || frame.data !== data) {
+          return h('div', { className: 'dsh-side-html-status' }, translate('docAnnotate.loadingHtml'));
+        }
+        if (frame.failed || !frame.url) {
+          return h('div', { className: 'dsh-side-html-status', role: 'alert' }, translate('docAnnotate.failedHtml'));
+        }
+        return h('iframe', {
+          key: frame.url,
+          name: `dsh-sidebar-html-${tab.id || 'tab'}`,
+          className: 'dsh-side-html-frame',
+          src: frame.url,
+          sandbox: 'allow-scripts',
+          title: translate('docAnnotate.htmlPreviewTitle'),
+          'data-html-preview': '',
+          'data-dsh-margin-html-probe': frame.probeId,
+        });
+      };
+    }
+
+    // ---- src/client/document-annotate.js ----
+    const MAX_SNAPSHOT_EDGE = 1600;
+
+    function clamp01(v) {
+      if (!Number.isFinite(v)) return 0;
+      return Math.max(0, Math.min(1, v));
+    }
+
+    function captureCanvasSnapshot(sourceCanvas) {
+      if (!sourceCanvas || !sourceCanvas.width || !sourceCanvas.height) return null;
+      try {
+        const sw = sourceCanvas.width;
+        const sh = sourceCanvas.height;
+        const scale = Math.min(1, MAX_SNAPSHOT_EDGE / Math.max(sw, sh));
+        const dw = Math.max(1, Math.round(sw * scale));
+        const dh = Math.max(1, Math.round(sh * scale));
+        const off = document.createElement('canvas');
+        off.width = dw;
+        off.height = dh;
+        const ctx2d = off.getContext('2d');
+        if (!ctx2d) return null;
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, dw, dh);
+        ctx2d.drawImage(sourceCanvas, 0, 0, dw, dh);
+        return { canvas: off, width: dw, height: dh };
+      } catch {
+        return null;
+      }
+    }
+
+    function captureImageElementSnapshot(imgEl) {
+      if (!imgEl || !imgEl.complete || !imgEl.naturalWidth || !imgEl.naturalHeight) return null;
+      try {
+        const sw = imgEl.naturalWidth;
+        const sh = imgEl.naturalHeight;
+        const scale = Math.min(1, MAX_SNAPSHOT_EDGE / Math.max(sw, sh));
+        const dw = Math.max(1, Math.round(sw * scale));
+        const dh = Math.max(1, Math.round(sh * scale));
+        const off = document.createElement('canvas');
+        off.width = dw;
+        off.height = dh;
+        const ctx2d = off.getContext('2d');
+        if (!ctx2d) return null;
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.fillRect(0, 0, dw, dh);
+        ctx2d.drawImage(imgEl, 0, 0, dw, dh);
+        return { canvas: off, width: dw, height: dh };
+      } catch {
+        return null;
+      }
+    }
+
+    function dataUrlToCanvasSnapshot(dataUrl) {
+      if (!dataUrl || typeof dataUrl !== 'string' || typeof Image !== 'function') return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const sw = img.naturalWidth || img.width;
+            const sh = img.naturalHeight || img.height;
+            if (!sw || !sh) {
+              resolve(null);
+              return;
+            }
+            const scale = Math.min(1, MAX_SNAPSHOT_EDGE / Math.max(sw, sh));
+            const dw = Math.max(1, Math.round(sw * scale));
+            const dh = Math.max(1, Math.round(sh * scale));
+            const off = document.createElement('canvas');
+            off.width = dw;
+            off.height = dh;
+            const ctx2d = off.getContext('2d');
+            if (!ctx2d) {
+              resolve(null);
+              return;
+            }
+            ctx2d.fillStyle = '#ffffff';
+            ctx2d.fillRect(0, 0, dw, dh);
+            ctx2d.drawImage(img, 0, 0, dw, dh);
+            resolve({ canvas: off, width: dw, height: dh });
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = dataUrl;
+      });
+    }
+    function renderAnnotatedGroupToCanvas(baseSnapshot, groupItems) {
+      if (!baseSnapshot || !baseSnapshot.canvas || !Array.isArray(groupItems) || groupItems.length === 0) {
+        return null;
+      }
+      const src = baseSnapshot.canvas;
+      const w = src.width;
+      const h = src.height;
+      if (!w || !h) return null;
+
+      const out = document.createElement('canvas');
+      out.width = w;
+      out.height = h;
+      const ctx2d = out.getContext('2d');
+      if (!ctx2d) return null;
+      ctx2d.drawImage(src, 0, 0, w, h);
+
+      const lineWidth = Math.max(2.5, Math.min(6, Math.round(Math.max(w, h) / 360)));
+      const badgeRadius = Math.max(13, Math.min(22, Math.round(Math.max(w, h) / 68)));
+
+      for (const entry of groupItems) {
+        const visual = normalizeVisualMeta(entry.visual);
+        if (!visual) continue;
+        const labelNum = String(entry.globalIndex || 1);
+
+        let badgeX;
+        let badgeY;
+
+        if (visual.mode === 'point' || (visual.rect.w < 0.008 && visual.rect.h < 0.008)) {
+          const cx = visual.point.x * w;
+          const cy = visual.point.y * h;
+          ctx2d.save();
+          ctx2d.beginPath();
+          ctx2d.arc(cx, cy, badgeRadius * 1.35, 0, Math.PI * 2);
+          ctx2d.fillStyle = 'rgba(37, 99, 235, 0.22)';
+          ctx2d.fill();
+          ctx2d.lineWidth = lineWidth;
+          ctx2d.strokeStyle = '#2563eb';
+          ctx2d.stroke();
+          ctx2d.restore();
+          badgeX = cx;
+          badgeY = cy;
+        } else {
+          const rx = visual.rect.x * w;
+          const ry = visual.rect.y * h;
+          const rw = Math.max(8, visual.rect.w * w);
+          const rh = Math.max(8, visual.rect.h * h);
+          ctx2d.save();
+          ctx2d.fillStyle = 'rgba(59, 130, 246, 0.16)';
+          ctx2d.fillRect(rx, ry, rw, rh);
+          ctx2d.lineWidth = lineWidth;
+          ctx2d.strokeStyle = '#2563eb';
+          ctx2d.strokeRect(rx, ry, rw, rh);
+          ctx2d.restore();
+          badgeX = Math.min(w - badgeRadius - 4, Math.max(badgeRadius + 4, rx + rw));
+          badgeY = Math.min(h - badgeRadius - 4, Math.max(badgeRadius + 4, ry));
+        }
+
+        badgeX = Math.min(w - badgeRadius - 3, Math.max(badgeRadius + 3, badgeX));
+        badgeY = Math.min(h - badgeRadius - 3, Math.max(badgeRadius + 3, badgeY));
+
+        ctx2d.save();
+        ctx2d.beginPath();
+        ctx2d.arc(badgeX, badgeY, badgeRadius, 0, Math.PI * 2);
+        ctx2d.fillStyle = '#2563eb';
+        ctx2d.fill();
+        ctx2d.lineWidth = Math.max(2, lineWidth * 0.75);
+        ctx2d.strokeStyle = '#ffffff';
+        ctx2d.stroke();
+        ctx2d.fillStyle = '#ffffff';
+        ctx2d.font = `700 ${Math.round(badgeRadius * 1.15)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx2d.textAlign = 'center';
+        ctx2d.textBaseline = 'middle';
+        ctx2d.fillText(labelNum, badgeX, badgeY + 0.5);
+        ctx2d.restore();
+      }
+
+      return out;
+    }
+    function canvasToImageFile(canvas, fileName) {
+      if (!canvas || typeof canvas.toBlob !== 'function') return Promise.resolve(null);
+      return new Promise((resolve) => {
+        try {
+          canvas.toBlob((blob) => {
+            if (!blob) {
+              resolve(null);
+              return;
+            }
+            try {
+              const file = new File([blob], fileName, { type: 'image/png' });
+              resolve(file);
+            } catch {
+              resolve(null);
+            }
+          }, 'image/png');
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+
+    function createThumbDataUrl(baseSnapshot, visual) {
+      if (!baseSnapshot || !baseSnapshot.canvas || !visual) return '';
+      try {
+        const annotated = renderAnnotatedGroupToCanvas(baseSnapshot, [{ globalIndex: 1, visual }]);
+        if (!annotated) return '';
+        const maxThumb = 280;
+        const scale = Math.min(1, maxThumb / Math.max(annotated.width, annotated.height));
+        const tw = Math.max(1, Math.round(annotated.width * scale));
+        const th = Math.max(1, Math.round(annotated.height * scale));
+        const thumb = document.createElement('canvas');
+        thumb.width = tw;
+        thumb.height = th;
+        const c = thumb.getContext('2d');
+        if (!c) return '';
+        c.drawImage(annotated, 0, 0, tw, th);
+        return thumb.toDataURL('image/jpeg', 0.78);
+      } catch {
+        return '';
+      }
+    }
+
+    function extractPdfRegionText(pageEl, clientBox) {
+      if (!pageEl) return '';
+      const textLayer = pageEl.querySelector('[data-pdf-text]');
+      if (!textLayer) return '';
+      const spans = textLayer.querySelectorAll('span');
+      const hits = [];
+      for (const span of spans) {
+        const raw = (span.textContent || '').trim();
+        if (!raw) continue;
+        const r = span.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const intersects = r.right >= clientBox.left && r.left <= clientBox.right
+          && r.bottom >= clientBox.top && r.top <= clientBox.bottom;
+        if (intersects) {
+          hits.push({ text: raw, top: r.top, left: r.left });
+        }
+      }
+      hits.sort((a, b) => (Math.abs(a.top - b.top) > 6 ? a.top - b.top : a.left - b.left));
+      return hits.map((hItem) => hItem.text).join(' ').replace(/\s+/g, ' ').trim().slice(0, 1000);
+    }
+
+    function findPdfPageAtBox(bodyEl, clientBox) {
+      const pages = [...bodyEl.querySelectorAll('[data-pdf-page]')];
+      let best = null;
+      let bestArea = -1;
+      const cx = (clientBox.left + clientBox.right) / 2;
+      const cy = (clientBox.top + clientBox.bottom) / 2;
+
+      for (const pageEl of pages) {
+        const canvas = pageEl.querySelector('canvas');
+        if (!canvas) continue;
+        const r = canvas.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const ix = Math.max(0, Math.min(clientBox.right, r.right) - Math.max(clientBox.left, r.left));
+        const iy = Math.max(0, Math.min(clientBox.bottom, r.bottom) - Math.max(clientBox.top, r.top));
+        const area = ix * iy;
+        const containsCenter = cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
+        const score = area + (containsCenter ? 1e6 : 0);
+        if (score > bestArea && (area > 0 || containsCenter)) {
+          bestArea = score;
+          best = {
+            pageEl,
+            canvas,
+            rect: r,
+            page: Number(pageEl.getAttribute('data-pdf-page')) || 1,
+          };
+        }
+      }
+      return best;
+    }
+
+    function createHtmlProbeClient(iframeEl) {
+      const probeId = iframeEl?.getAttribute('data-dsh-margin-html-probe') || '';
+      if (!iframeEl || !probeId || !iframeEl.contentWindow) return null;
+      let seq = 0;
+      const pending = new Map();
+
+      const onMessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg || msg.channel !== HTML_PROBE_CHANNEL || msg.probeId !== probeId) return;
+        if (msg.type === 'reply' && msg.reqId && pending.has(msg.reqId)) {
+          const entry = pending.get(msg.reqId);
+          pending.delete(msg.reqId);
+          clearTimeout(entry.timer);
+          entry.resolve(msg.data);
+        }
+      };
+      window.addEventListener('message', onMessage);
+
+      const request = (type, payload = {}, timeoutMs = 450) => new Promise((resolve) => {
+        if (!iframeEl.isConnected || !iframeEl.contentWindow) {
+          resolve(null);
+          return;
+        }
+        const reqId = `req-${++seq}`;
+        const timer = window.setTimeout(() => {
+          pending.delete(reqId);
+          resolve(null);
+        }, timeoutMs);
+        pending.set(reqId, { resolve, timer });
+        try {
+          iframeEl.contentWindow.postMessage({
+            channel: HTML_PROBE_CHANNEL,
+            probeId,
+            type,
+            reqId,
+            ...payload,
+          }, '*');
+        } catch {
+          pending.delete(reqId);
+          clearTimeout(timer);
+          resolve(null);
+        }
+      });
+
+      const postFireAndForget = (type, payload = {}) => {
+        if (!iframeEl.isConnected || !iframeEl.contentWindow) return;
+        try {
+          iframeEl.contentWindow.postMessage({
+            channel: HTML_PROBE_CHANNEL,
+            probeId,
+            type,
+            ...payload,
+          }, '*');
+        } catch { /* ignore */ }
+      };
+
+      const dispose = () => {
+        window.removeEventListener('message', onMessage);
+        for (const entry of pending.values()) {
+          clearTimeout(entry.timer);
+          entry.resolve(null);
+        }
+        pending.clear();
+      };
+
+      return { probeId, request, postFireAndForget, dispose };
+    }
+
+    function placeCapsuleNearRect(anchorRect, boxWidth, boxHeight) {
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const pad = 12;
+      const gap = 10;
+      const desiredLeft = Math.min(anchorRect.right + 10, vw - boxWidth - pad);
+      const left = desiredLeft >= anchorRect.left
+        ? Math.max(pad, Math.min(desiredLeft, vw - boxWidth - pad))
+        : Math.max(pad, Math.min((anchorRect.left + anchorRect.right - boxWidth) / 2, vw - boxWidth - pad));
+
+      let top = anchorRect.top - boxHeight - gap;
+      if (top < pad) {
+        top = anchorRect.bottom + gap;
+      }
+      if (top + boxHeight > vh - pad) {
+        top = Math.max(pad, vh - boxHeight - pad);
+      }
+      return { left, top };
+    }
+    function createDocumentAnnotateAction(React, ReactDOM, { ctx, controller, translate }) {
+      const h = React.createElement;
+
+      function renderAnnotateIcon() {
+        return h('svg', {
+          viewBox: '0 0 18 18', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+        },
+        h('path', { d: 'M3 6.2V4.5A1.5 1.5 0 0 1 4.5 3h1.7' }),
+        h('path', { d: 'M11.8 3h1.7A1.5 1.5 0 0 1 15 4.5v1.7' }),
+        h('path', { d: 'M3 11.8v1.7A1.5 1.5 0 0 0 4.5 15h1.7' }),
+        h('path', { d: 'M9.8 9.8l4.7 1.7-2 .7-.7 2-2-4.4Z', fill: 'currentColor', stroke: 'currentColor', strokeWidth: 1.1 }));
+      }
+
+      return function DocumentAnnotateAction({ absolutePath }) {
+        const docKind = React.useMemo(() => classifyVisualDocumentKind(absolutePath || ''), [absolutePath]);
+        const [active, setActive] = React.useState(false);
+        const [spaceHeld, setSpaceHeld] = React.useState(false);
+        const [hoverTip, setHoverTip] = React.useState(false);
+        const [tipRect, setTipRect] = React.useState(null);
+        const [bodyEl, setBodyEl] = React.useState(null);
+        const [bodyBounds, setBodyBounds] = React.useState(null);
+        const [hoverBox, setHoverBox] = React.useState(null);
+        const [dragBox, setDragBox] = React.useState(null);
+        const [draft, setDraft] = React.useState(null);
+        const [comment, setComment] = React.useState('');
+        const [busy, setBusy] = React.useState(false);
+        const [error, setError] = React.useState('');
+        const [savedMarkers, setSavedMarkers] = React.useState([]);
+        const [activeMarkerMenu, setActiveMarkerMenu] = React.useState(null);
+        const [tick, setTick] = React.useState(0);
+
+        const btnRef = React.useRef(null);
+        const dragRef = React.useRef(null);
+        const resizeRef = React.useRef(null);
+        const inputRef = React.useRef(null);
+        const probeClientRef = React.useRef(null);
+        const htmlViewportRef = React.useRef({ scrollX: 0, scrollY: 0, width: 1, height: 1 });
+        const draftCaptureSeqRef = React.useRef(0);
+        const hoverRafRef = React.useRef(null);
+        const hoverPosRef = React.useRef(null);
+
+        const getMainSessionId = React.useCallback(
+          () => ctx.sidebarRight?.mounted?.getSnapshot?.() || null,
+          [],
+        );
+
+        React.useEffect(() => {
+          const unsubCtrl = controller.subscribe(() => setTick((v) => v + 1));
+          const unsubMounted = typeof ctx.sidebarRight?.mounted?.subscribe === 'function'
+            ? ctx.sidebarRight.mounted.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+            ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          return () => {
+            unsubCtrl();
+            unsubMounted();
+            unsubLocale();
+          };
+        }, []);
+
+        // Locate the preview body DOM node belonging to this tab.
+        React.useEffect(() => {
+          if (!docKind) return undefined;
+          const findBody = () => {
+            const btn = btnRef.current;
+            if (!btn) return null;
+            let cur = btn.parentElement;
+            for (let i = 0; i < 6 && cur; i += 1) {
+              const found = cur.querySelector('[data-textpreview-body]');
+              if (found) return found;
+              cur = cur.parentElement;
+            }
+            return null;
+          };
+          const sync = () => {
+            const el = findBody();
+            setBodyEl((prev) => (prev === el ? prev : el));
+          };
+          sync();
+          const timer = window.setInterval(sync, 350);
+          return () => window.clearInterval(timer);
+        }, [docKind, absolutePath]);
+
+        // Track bounding box of the preview body for fixed overlay positioning.
+        React.useEffect(() => {
+          if (!bodyEl) {
+            setBodyBounds(null);
+            return undefined;
+          }
+          const measure = () => {
+            if (!bodyEl.isConnected) {
+              setBodyBounds(null);
+              return;
+            }
+            const r = bodyEl.getBoundingClientRect();
+            if (r.width <= 4 || r.height <= 4) {
+              setBodyBounds(null);
+              return;
+            }
+            setBodyBounds((prev) => (
+              prev
+                && Math.abs(prev.left - r.left) < 0.5
+                && Math.abs(prev.top - r.top) < 0.5
+                && Math.abs(prev.width - r.width) < 0.5
+                && Math.abs(prev.height - r.height) < 0.5
+                ? prev
+                : { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom }
+            ));
+          };
+          measure();
+          const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+          ro?.observe(bodyEl);
+          window.addEventListener('resize', measure);
+          document.addEventListener('scroll', measure, true);
+          return () => {
+            ro?.disconnect();
+            window.removeEventListener('resize', measure);
+            document.removeEventListener('scroll', measure, true);
+          };
+        }, [bodyEl]);
+
+        // Bind HTML iframe probe client whenever an annotatable HTML iframe mounts inside bodyEl.
+        React.useEffect(() => {
+          if (!bodyEl || docKind !== 'html') {
+            probeClientRef.current?.dispose();
+            probeClientRef.current = null;
+            return undefined;
+          }
+          let currentIframe = null;
+          const attach = () => {
+            const iframe = bodyEl.querySelector('iframe[data-dsh-margin-html-probe]');
+            if (iframe === currentIframe) return;
+            probeClientRef.current?.dispose();
+            probeClientRef.current = null;
+            currentIframe = iframe;
+            if (iframe) {
+              probeClientRef.current = createHtmlProbeClient(iframe);
+            }
+          };
+          attach();
+          const mo = typeof MutationObserver === 'function' ? new MutationObserver(attach) : null;
+          mo?.observe(bodyEl, { childList: true, subtree: true });
+          const onViewportMsg = (ev) => {
+            const msg = ev?.data;
+            if (msg && msg.channel === HTML_PROBE_CHANNEL && msg.probeId === probeClientRef.current?.probeId && (msg.type === 'viewport' || msg.type === 'ready')) {
+              if (msg.viewport && typeof msg.viewport === 'object') {
+                htmlViewportRef.current = {
+                  scrollX: Number(msg.viewport.scrollX) || 0,
+                  scrollY: Number(msg.viewport.scrollY) || 0,
+                  width: Number(msg.viewport.width) || 1,
+                  height: Number(msg.viewport.height) || 1,
+                };
+              }
+              setTick((v) => v + 1);
+            }
+          };
+          window.addEventListener('message', onViewportMsg);
+          return () => {
+            mo?.disconnect();
+            window.removeEventListener('message', onViewportMsg);
+            probeClientRef.current?.dispose();
+            probeClientRef.current = null;
+          };
+        }, [bodyEl, docKind]);
+
+        // Spacebar hold to temporarily pass pointer events through, Escape to cancel/exit.
+        React.useEffect(() => {
+          if (!active) {
+            setSpaceHeld(false);
+            return undefined;
+          }
+          const isTypingTarget = (target) => {
+            const el = target instanceof Element ? target : null;
+            return Boolean(el && el.closest('input, textarea, [contenteditable="true"], select'));
+          };
+          const onKeyDown = (event) => {
+            if (event.key === 'Escape') {
+              if (draft) {
+                event.preventDefault();
+                setDraft(null);
+                setComment('');
+                setError('');
+                return;
+              }
+              event.preventDefault();
+              setActive(false);
+              setHoverBox(null);
+              setDragBox(null);
+              return;
+            }
+            if (event.code === 'Space' && !isTypingTarget(event.target)) {
+              event.preventDefault();
+              setSpaceHeld(true);
+            }
+          };
+          const onKeyUp = (event) => {
+            if (event.code === 'Space') {
+              setSpaceHeld(false);
+            }
+          };
+          const onBlur = () => { setSpaceHeld(false); };
+          window.addEventListener('keydown', onKeyDown, true);
+          window.addEventListener('keyup', onKeyUp, true);
+          window.addEventListener('blur', onBlur);
+          return () => {
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('keyup', onKeyUp, true);
+            window.removeEventListener('blur', onBlur);
+          };
+        }, [active, draft]);
+
+        React.useEffect(() => {
+          if (draft && inputRef.current) {
+            window.requestAnimationFrame(() => {
+              inputRef.current?.focus();
+            });
+          }
+        }, [draft]);
+
+        // Compute visible markers for open visual annotations belonging to this file.
+        React.useEffect(() => {
+          void tick;
+          if (!bodyEl || !bodyBounds || !absolutePath) {
+            setSavedMarkers([]);
+            return undefined;
+          }
+          const sid = getMainSessionId();
+          if (!sid) {
+            setSavedMarkers([]);
+            return undefined;
+          }
+          const pending = controller.getPendingComposerAnnotations(sid);
+          const matching = [];
+          for (let i = 0; i < pending.length; i += 1) {
+            const item = pending[i];
+            const visual = normalizeVisualMeta(item?.anchor?.visual);
+            if (!visual || visual.filePath !== absolutePath) continue;
+            matching.push({ item, visual, globalIndex: i + 1 });
+          }
+          if (matching.length === 0) {
+            setSavedMarkers([]);
+            return undefined;
+          }
+
+          let cancelled = false;
+          const computeMarkers = async () => {
+            const next = [];
+            if (docKind === 'pdf') {
+              for (const entry of matching) {
+                const pageEl = bodyEl.querySelector(`[data-pdf-page="${entry.visual.page || 1}"]`);
+                const canvas = pageEl?.querySelector('canvas');
+                if (!canvas) continue;
+                const cr = canvas.getBoundingClientRect();
+                if (cr.width <= 0 || cr.height <= 0) continue;
+                const x = cr.left + entry.visual.rect.x * cr.width;
+                const y = cr.top + entry.visual.rect.y * cr.height;
+                const w = entry.visual.rect.w * cr.width;
+                const h = entry.visual.rect.h * cr.height;
+                const px = cr.left + entry.visual.point.x * cr.width;
+                const py = cr.top + entry.visual.point.y * cr.height;
+                next.push({ ...entry, screenRect: { left: x, top: y, width: w, height: h }, screenPoint: { x: px, y: py } });
+              }
+            } else if (docKind === 'image') {
+              const img = bodyEl.querySelector('img');
+              if (img) {
+                const ir = img.getBoundingClientRect();
+                if (ir.width > 0 && ir.height > 0) {
+                  for (const entry of matching) {
+                    const x = ir.left + entry.visual.rect.x * ir.width;
+                    const y = ir.top + entry.visual.rect.y * ir.height;
+                    const w = entry.visual.rect.w * ir.width;
+                    const h = entry.visual.rect.h * ir.height;
+                    const px = ir.left + entry.visual.point.x * ir.width;
+                    const py = ir.top + entry.visual.point.y * ir.height;
+                    next.push({ ...entry, screenRect: { left: x, top: y, width: w, height: h }, screenPoint: { x: px, y: py } });
+                  }
+                }
+              }
+            } else if (docKind === 'html') {
+              const iframe = bodyEl.querySelector('iframe[data-html-preview]');
+              if (iframe) {
+                const fr = iframe.getBoundingClientRect();
+                let selectorRects = new Map();
+                let vp = htmlViewportRef.current;
+                const probe = probeClientRef.current;
+                const elementItems = matching
+                  .filter((m) => m.visual.selectionMode === 'element' && m.visual.selector)
+                  .map((m) => ({ id: m.item.id, selector: m.visual.selector }));
+                if (probe && elementItems.length > 0) {
+                  const res = await probe.request('querySelectors', { items: elementItems }, 350);
+                  if (res && Array.isArray(res.items)) {
+                    selectorRects = new Map(res.items.map((r) => [r.id, r.rect]));
+                  }
+                  if (res?.viewport) {
+                    vp = res.viewport;
+                    htmlViewportRef.current = vp;
+                  }
+                } else if (probe && matching.some((m) => m.visual.docRect)) {
+                  const res = await probe.request('getViewport', {}, 250);
+                  if (res?.viewport) {
+                    vp = res.viewport;
+                    htmlViewportRef.current = vp;
+                  }
+                }
+                for (const entry of matching) {
+                  const liveRect = entry.visual.selectionMode === 'element' ? selectorRects.get(entry.item.id) : null;
+                  if (liveRect && liveRect.w > 0 && liveRect.h > 0) {
+                    next.push({
+                      ...entry,
+                      screenRect: { left: fr.left + liveRect.x, top: fr.top + liveRect.y, width: liveRect.w, height: liveRect.h },
+                      screenPoint: { x: fr.left + liveRect.x + liveRect.w / 2, y: fr.top + liveRect.y + liveRect.h / 2 },
+                    });
+                  } else if (entry.visual.docRect && (entry.visual.selectionMode === 'custom' || entry.visual.selectionMode === 'point')) {
+                    const sx = Number(vp?.scrollX) || 0;
+                    const sy = Number(vp?.scrollY) || 0;
+                    const rx = fr.left + (entry.visual.docRect.x - sx);
+                    const ry = fr.top + (entry.visual.docRect.y - sy);
+                    const rw = entry.visual.docRect.w;
+                    const rh = entry.visual.docRect.h;
+                    next.push({
+                      ...entry,
+                      screenRect: { left: rx, top: ry, width: rw, height: rh },
+                      screenPoint: { x: rx + rw / 2, y: ry + rh / 2 },
+                    });
+                  } else {
+                    const x = fr.left + entry.visual.rect.x * fr.width;
+                    const y = fr.top + entry.visual.rect.y * fr.height;
+                    const w = entry.visual.rect.w * fr.width;
+                    const h = entry.visual.rect.h * fr.height;
+                    const px = fr.left + entry.visual.point.x * fr.width;
+                    const py = fr.top + entry.visual.point.y * fr.height;
+                    next.push({ ...entry, screenRect: { left: x, top: y, width: w, height: h }, screenPoint: { x: px, y: py } });
+                  }
+                }
+              }
+            }
+            if (!cancelled) setSavedMarkers(next);
+          };
+
+          void computeMarkers();
+          const onScroll = () => { void computeMarkers(); };
+          bodyEl.addEventListener('scroll', onScroll, true);
+          window.addEventListener('resize', onScroll);
+          return () => {
+            cancelled = true;
+            bodyEl.removeEventListener('scroll', onScroll, true);
+            window.removeEventListener('resize', onScroll);
+          };
+        }, [bodyEl, bodyBounds, absolutePath, docKind, tick, getMainSessionId]);
+
+        // Close marker popover when clicking outside.
+        React.useEffect(() => {
+          if (!activeMarkerMenu) return undefined;
+          const onDown = (event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if (target && target.closest('[data-dsh-side-ui="doc-marker-pop"], .dsh-side-doc-saved-pin')) return;
+            setActiveMarkerMenu(null);
+          };
+          document.addEventListener('pointerdown', onDown, true);
+          return () => document.removeEventListener('pointerdown', onDown, true);
+        }, [activeMarkerMenu]);
+
+        // Dispose pending hover RAF on unmount.
+        React.useEffect(() => () => {
+          if (hoverRafRef.current !== null) window.cancelAnimationFrame(hoverRafRef.current);
+        }, []);
+
+        if (!docKind || !absolutePath) return null;
+
+        const finalizeSelection = async (clientBox, isClick, options = {}) => {
+          if (!bodyEl) return;
+          const keepComment = Boolean(options.keepComment);
+          const lang = resolveActiveLocaleCode(ctx);
+          const fileName = extractFileName(absolutePath);
+          const cx = (clientBox.left + clientBox.right) / 2;
+          const cy = (clientBox.top + clientBox.bottom) / 2;
+
+          if (docKind === 'pdf') {
+            const hit = findPdfPageAtBox(bodyEl, clientBox);
+            if (!hit) return;
+            const cr = hit.rect;
+            const left = Math.max(cr.left, Math.min(cr.right, clientBox.left));
+            const right = Math.max(cr.left, Math.min(cr.right, clientBox.right));
+            const top = Math.max(cr.top, Math.min(cr.bottom, clientBox.top));
+            const bottom = Math.max(cr.top, Math.min(cr.bottom, clientBox.bottom));
+            const nx = clamp01((left - cr.left) / cr.width);
+            const ny = clamp01((top - cr.top) / cr.height);
+            const nw = isClick ? 0 : clamp01((right - left) / cr.width);
+            const nh = isClick ? 0 : clamp01((bottom - top) / cr.height);
+            const px = clamp01((cx - cr.left) / cr.width);
+            const py = clamp01((cy - cr.top) / cr.height);
+            const excerpt = extractPdfRegionText(hit.pageEl, isClick
+              ? { left: cx - 18, right: cx + 18, top: cy - 12, bottom: cy + 12 }
+              : { left, right, top, bottom });
+            const imageGroupKey = `pdf:${absolutePath}:${hit.page}`;
+            const snapshot = captureCanvasSnapshot(hit.canvas);
+            const visual = normalizeVisualMeta({
+              kind: 'pdf',
+              filePath: absolutePath,
+              fileName,
+              page: hit.page,
+              mode: isClick ? 'point' : 'region',
+              selectionMode: isClick ? 'point' : 'custom',
+              rect: { x: nx, y: ny, w: nw, h: nh },
+              point: { x: px, y: py },
+              excerpt,
+              imageGroupKey,
+            });
+            setDraft({
+              visual,
+              snapshot,
+              screenRect: isClick
+                ? { left: cx - 10, top: cy - 10, right: cx + 10, bottom: cy + 10, width: 20, height: 20 }
+                : { left, top, right, bottom, width: right - left, height: bottom - top },
+              badgeLabel: buildVisualAnnotationLabel(visual, lang),
+            });
+            if (!keepComment) setComment('');
+            setError('');
+            return;
+          }
+
+          if (docKind === 'image') {
+            const img = bodyEl.querySelector('img');
+            if (!img) return;
+            const ir = img.getBoundingClientRect();
+            if (ir.width <= 0 || ir.height <= 0) return;
+            const left = Math.max(ir.left, Math.min(ir.right, clientBox.left));
+            const right = Math.max(ir.left, Math.min(ir.right, clientBox.right));
+            const top = Math.max(ir.top, Math.min(ir.bottom, clientBox.top));
+            const bottom = Math.max(ir.top, Math.min(ir.bottom, clientBox.bottom));
+            const nx = clamp01((left - ir.left) / ir.width);
+            const ny = clamp01((top - ir.top) / ir.height);
+            const nw = isClick ? 0 : clamp01((right - left) / ir.width);
+            const nh = isClick ? 0 : clamp01((bottom - top) / ir.height);
+            const px = clamp01((cx - ir.left) / ir.width);
+            const py = clamp01((cy - ir.top) / ir.height);
+            const imageGroupKey = `image:${absolutePath}`;
+            const snapshot = captureImageElementSnapshot(img);
+            const visual = normalizeVisualMeta({
+              kind: 'image',
+              filePath: absolutePath,
+              fileName,
+              mode: isClick ? 'point' : 'region',
+              selectionMode: isClick ? 'point' : 'custom',
+              rect: { x: nx, y: ny, w: nw, h: nh },
+              point: { x: px, y: py },
+              imageGroupKey,
+            });
+            setDraft({
+              visual,
+              snapshot,
+              screenRect: isClick
+                ? { left: cx - 10, top: cy - 10, right: cx + 10, bottom: cy + 10, width: 20, height: 20 }
+                : { left, top, right, bottom, width: right - left, height: bottom - top },
+              badgeLabel: buildVisualAnnotationLabel(visual, lang),
+            });
+            if (!keepComment) setComment('');
+            setError('');
+            return;
+          }
+
+          if (docKind === 'html') {
+            const iframe = bodyEl.querySelector('iframe[data-html-preview]');
+            const fr = iframe ? iframe.getBoundingClientRect() : bodyEl.getBoundingClientRect();
+            if (fr.width <= 0 || fr.height <= 0) return;
+            const clampedLeft = Math.max(fr.left, Math.min(fr.right, clientBox.left));
+            const clampedRight = Math.max(fr.left, Math.min(fr.right, clientBox.right));
+            const clampedTop = Math.max(fr.top, Math.min(fr.bottom, clientBox.top));
+            const clampedBottom = Math.max(fr.top, Math.min(fr.bottom, clientBox.bottom));
+            const relLeft = clampedLeft - fr.left;
+            const relTop = clampedTop - fr.top;
+            const relW = Math.max(0, clampedRight - clampedLeft);
+            const relH = Math.max(0, clampedBottom - clampedTop);
+            const relX = Math.max(0, Math.min(fr.width, cx - fr.left));
+            const relY = Math.max(0, Math.min(fr.height, cy - fr.top));
+
+            const probe = probeClientRef.current;
+            let probed = null;
+            if (probe) {
+              probed = isClick
+                ? await probe.request('point', { x: relX, y: relY }, 500)
+                : await probe.request('region', { rect: { x: relLeft, y: relTop, w: relW, h: relH } }, 600);
+            }
+            if (probed?.viewport) {
+              htmlViewportRef.current = {
+                scrollX: Number(probed.viewport.scrollX) || 0,
+                scrollY: Number(probed.viewport.scrollY) || 0,
+                width: Number(probed.viewport.width) || fr.width,
+                height: Number(probed.viewport.height) || fr.height,
+              };
+            }
+
+            const wantElementSnap = isClick && !options.forceCustom;
+            const useHitElementRect = wantElementSnap && probed?.found && probed.rect && probed.rect.w > 2 && probed.rect.h > 2;
+            const boxLeft = useHitElementRect ? fr.left + probed.rect.x : clampedLeft;
+            const boxTop = useHitElementRect ? fr.top + probed.rect.y : clampedTop;
+            const boxW = useHitElementRect ? probed.rect.w : (isClick ? 0 : relW);
+            const boxH = useHitElementRect ? probed.rect.h : (isClick ? 0 : relH);
+            const mode = (isClick && !useHitElementRect) ? 'point' : 'region';
+            const selectionMode = useHitElementRect ? 'element' : (mode === 'point' ? 'point' : 'custom');
+
+            const scrollX = Number(htmlViewportRef.current?.scrollX) || 0;
+            const scrollY = Number(htmlViewportRef.current?.scrollY) || 0;
+            const docRect = mode === 'point'
+              ? { x: relX + scrollX, y: relY + scrollY, w: 0, h: 0 }
+              : { x: (boxLeft - fr.left) + scrollX, y: (boxTop - fr.top) + scrollY, w: boxW, h: boxH };
+            const scrollBucket = Math.round(scrollY / 24);
+            const imageGroupKey = `html:${absolutePath}:${scrollBucket}`;
+
+            const visual = normalizeVisualMeta({
+              kind: 'html',
+              filePath: absolutePath,
+              fileName,
+              mode,
+              selectionMode,
+              rect: {
+                x: clamp01((boxLeft - fr.left) / fr.width),
+                y: clamp01((boxTop - fr.top) / fr.height),
+                w: clamp01(boxW / fr.width),
+                h: clamp01(boxH / fr.height),
+              },
+              point: {
+                x: clamp01(relX / fr.width),
+                y: clamp01(relY / fr.height),
+              },
+              docRect,
+              selector: probed?.selector || '',
+              tag: probed?.tag || '',
+              matchedSelectors: Array.isArray(probed?.matchedSelectors) ? probed.matchedSelectors : [],
+              htmlSnippet: probed?.htmlSnippet || '',
+              excerpt: probed?.text || '',
+              imageGroupKey,
+            });
+
+            const captureSeq = ++draftCaptureSeqRef.current;
+            setDraft({
+              captureSeq,
+              visual,
+              snapshot: null,
+              screenRect: mode === 'point'
+                ? { left: cx - 10, top: cy - 10, right: cx + 10, bottom: cy + 10, width: 20, height: 20 }
+                : { left: boxLeft, top: boxTop, right: boxLeft + boxW, bottom: boxTop + boxH, width: boxW, height: boxH },
+              badgeLabel: buildVisualAnnotationLabel(visual, lang),
+            });
+            if (!keepComment) setComment('');
+            setError('');
+
+            // Best-effort silent viewport screenshot for local HTML so AI can see the exact marquee too.
+            if (probe) {
+              void probe.request('captureViewport', {}, 900).then(async (cap) => {
+                if (!cap?.ok || !cap.dataUrl) return;
+                const snap = await dataUrlToCanvasSnapshot(cap.dataUrl);
+                if (!snap) return;
+                controller.saveVisualBaseSnapshot(imageGroupKey, snap);
+                setDraft((prev) => (prev && prev.captureSeq === captureSeq ? { ...prev, snapshot: snap } : prev));
+              }).catch(() => {});
+            }
+          }
+        };
+
+        const handleResizeHandleDown = (corner, e) => {
+          if (e.button !== 0 || !draft || draft.visual.mode === 'point') return;
+          e.preventDefault();
+          e.stopPropagation();
+          resizeRef.current = {
+            corner,
+            origin: { ...draft.screenRect },
+            current: { ...draft.screenRect },
+          };
+          const onMove = (moveEvent) => {
+            const st = resizeRef.current;
+            if (!st || !bodyBounds) return;
+            const mx = Math.max(bodyBounds.left, Math.min(bodyBounds.right, moveEvent.clientX));
+            const my = Math.max(bodyBounds.top, Math.min(bodyBounds.bottom, moveEvent.clientY));
+            let { left, top, right, bottom } = st.origin;
+            if (st.corner.includes('w')) left = Math.min(mx, right - 12);
+            if (st.corner.includes('e')) right = Math.max(mx, left + 12);
+            if (st.corner.includes('n')) top = Math.min(my, bottom - 12);
+            if (st.corner.includes('s')) bottom = Math.max(my, top + 12);
+            const nextRect = { left, top, right, bottom, width: right - left, height: bottom - top };
+            st.current = nextRect;
+            setDraft((prev) => (prev ? { ...prev, screenRect: nextRect } : prev));
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onUp, true);
+            const st = resizeRef.current;
+            resizeRef.current = null;
+            if (st?.current) {
+              void finalizeSelection(st.current, false, { keepComment: true, forceCustom: true });
+            }
+          };
+          window.addEventListener('pointermove', onMove, true);
+          window.addEventListener('pointerup', onUp, true);
+        };
+
+        const handleOverlayPointerDown = (e) => {
+          if (e.button !== 0 || spaceHeld) return;
+          const targetEl = e.target instanceof Element ? e.target : null;
+          if (targetEl && targetEl.closest('[data-dsh-side-ui="doc-resize-handle"]')) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          setActiveMarkerMenu(null);
+          setDraft(null);
+          setError('');
+          dragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            curX: e.clientX,
+            curY: e.clientY,
+            moved: false,
+          };
+          try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        };
+
+        const handleOverlayPointerMove = (e) => {
+          if (dragRef.current) {
+            dragRef.current.curX = e.clientX;
+            dragRef.current.curY = e.clientY;
+            const dx = Math.abs(e.clientX - dragRef.current.startX);
+            const dy = Math.abs(e.clientY - dragRef.current.startY);
+            if (dx >= 6 || dy >= 6) {
+              dragRef.current.moved = true;
+              const left = Math.min(dragRef.current.startX, e.clientX);
+              const top = Math.min(dragRef.current.startY, e.clientY);
+              const width = Math.abs(e.clientX - dragRef.current.startX);
+              const height = Math.abs(e.clientY - dragRef.current.startY);
+              setDragBox({ left, top, width, height, right: left + width, bottom: top + height });
+              setHoverBox(null);
+            }
+            return;
+          }
+
+          if (docKind !== 'html' || !probeClientRef.current || !bodyEl || spaceHeld) {
+            if (hoverBox) setHoverBox(null);
+            return;
+          }
+          hoverPosRef.current = { clientX: e.clientX, clientY: e.clientY };
+          if (hoverRafRef.current !== null) return;
+          hoverRafRef.current = window.requestAnimationFrame(async () => {
+            hoverRafRef.current = null;
+            const pos = hoverPosRef.current;
+            const iframe = bodyEl.querySelector('iframe[data-dsh-margin-html-probe]');
+            const probe = probeClientRef.current;
+            if (!pos || !iframe || !probe || dragRef.current) return;
+            const fr = iframe.getBoundingClientRect();
+            const rx = pos.clientX - fr.left;
+            const ry = pos.clientY - fr.top;
+            if (rx < 0 || ry < 0 || rx > fr.width || ry > fr.height) {
+              setHoverBox(null);
+              return;
+            }
+            const hit = await probe.request('hover', { x: rx, y: ry }, 220);
+            if (hit && hit.found && hit.rect && hit.rect.w > 2 && hit.rect.h > 2) {
+              setHoverBox({
+                left: fr.left + hit.rect.x,
+                top: fr.top + hit.rect.y,
+                width: hit.rect.w,
+                height: hit.rect.h,
+                label: hit.tag || hit.selector || '',
+              });
+            } else {
+              setHoverBox(null);
+            }
+          });
+        };
+
+        const handleOverlayPointerUp = (e) => {
+          if (!dragRef.current) return;
+          const state = dragRef.current;
+          dragRef.current = null;
+          setDragBox(null);
+          try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+
+          const left = Math.min(state.startX, e.clientX);
+          const top = Math.min(state.startY, e.clientY);
+          const right = Math.max(state.startX, e.clientX);
+          const bottom = Math.max(state.startY, e.clientY);
+          const isClick = !state.moved;
+          void finalizeSelection({ left, top, right, bottom }, isClick);
+        };
+
+        const handleOverlayWheel = (e) => {
+          if (!bodyEl) return;
+          if (docKind === 'html' && probeClientRef.current) {
+            probeClientRef.current.postFireAndForget('wheel', { deltaX: e.deltaX, deltaY: e.deltaY });
+            return;
+          }
+          // Forward wheel scrolling directly to the underlying preview scroll container.
+          const scrollTarget = bodyEl.querySelector('[data-pdf-preview]')?.parentElement || bodyEl;
+          if (scrollTarget) {
+            scrollTarget.scrollTop += e.deltaY;
+            scrollTarget.scrollLeft += e.deltaX;
+          }
+        };
+
+        const handleSaveDraft = async () => {
+          if (!draft || busy) return;
+          const sid = getMainSessionId();
+          if (!sid) {
+            setError(translate('annotations.composerUnavailable'));
+            return;
+          }
+          const lang = resolveActiveLocaleCode(ctx);
+          setBusy(true);
+          setError('');
+          try {
+            const visual = draft.visual;
+            const label = buildVisualAnnotationLabel(visual, lang);
+            const selectedText = buildVisualSelectedTextFallback(visual, lang);
+            const anchor = {
+              exact: selectedText,
+              prefix: '',
+              suffix: '',
+              sourceKind: `visual-${visual.kind}`,
+              label,
+              visual,
+            };
+            const snapshot = draft.snapshot
+              || (visual.imageGroupKey && typeof controller.getVisualBaseSnapshot === 'function'
+                ? controller.getVisualBaseSnapshot(visual.imageGroupKey)
+                : null);
+            const thumbUrl = snapshot ? createThumbDataUrl(snapshot, visual) : '';
+            if (snapshot && visual.imageGroupKey) {
+              controller.saveVisualBaseSnapshot(visual.imageGroupKey, snapshot);
+            }
+            await controller.addAnnotation({
+              sessionId: sid,
+              selectedText,
+              comment: comment.trim(),
+              tag: 'comment',
+              anchor,
+              visualThumbUrl: thumbUrl,
+            });
+            setDraft(null);
+            setComment('');
+          } catch (err) {
+            setError(String(err?.message || err));
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        const measureTip = () => {
+          if (!btnRef.current) return;
+          const r = btnRef.current.getBoundingClientRect();
+          setTipRect({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width });
+        };
+
+        const renderPortal = (node) => {
+          if (!node) return null;
+          if (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined') {
+            return ReactDOM.createPortal(node, document.body);
+          }
+          return node;
+        };
+
+        const isHtmlWithoutProbe = docKind === 'html' && active && bodyEl && !bodyEl.querySelector('iframe[data-dsh-margin-html-probe]');
+
+        const overlayElements = bodyBounds
+          ? h(React.Fragment, null,
+            // Saved markers layer (clipped to preview body bounds)
+            savedMarkers.length > 0
+              ? h('div', {
+                className: 'dsh-side-doc-markers-clip',
+                'data-dsh-side-ui': 'doc-markers-clip',
+                style: {
+                  left: `${bodyBounds.left}px`,
+                  top: `${bodyBounds.top}px`,
+                  width: `${bodyBounds.width}px`,
+                  height: `${bodyBounds.height}px`,
+                },
+              },
+              savedMarkers.map((m) => {
+                const relLeft = m.screenRect.left - bodyBounds.left;
+                const relTop = m.screenRect.top - bodyBounds.top;
+                const isPoint = m.visual.mode === 'point' || (m.screenRect.width < 6 && m.screenRect.height < 6);
+                const pinX = isPoint ? (m.screenPoint.x - bodyBounds.left) : (relLeft + m.screenRect.width);
+                const pinY = isPoint ? (m.screenPoint.y - bodyBounds.top) : relTop;
+                return h(React.Fragment, { key: m.item.id },
+                  !isPoint
+                    ? h('div', {
+                      className: 'dsh-side-doc-saved-box',
+                      style: {
+                        left: `${relLeft}px`,
+                        top: `${relTop}px`,
+                        width: `${Math.max(8, m.screenRect.width)}px`,
+                        height: `${Math.max(8, m.screenRect.height)}px`,
+                      },
+                    })
+                    : null,
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-side-doc-saved-pin',
+                    title: m.item.comment || m.item.selectedText,
+                    style: {
+                      left: `${pinX}px`,
+                      top: `${pinY}px`,
+                    },
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      setActiveMarkerMenu((prev) => (prev?.id === m.item.id ? null : {
+                        id: m.item.id,
+                        item: m.item,
+                        left: Math.min((window.innerWidth || 1024) - 280, Math.max(12, bodyBounds.left + pinX - 10)),
+                        top: Math.min((window.innerHeight || 768) - 120, Math.max(12, bodyBounds.top + pinY + 14)),
+                      }));
+                    },
+                  }, String(m.globalIndex)));
+              }))
+              : null,
+
+            // Active transparent tracing paper overlay
+            active
+              ? h('div', {
+                className: `dsh-side-doc-overlay${spaceHeld ? ' dsh-side-doc-overlay--passthrough' : ''}`,
+                'data-dsh-side-ui': 'doc-annotate-overlay',
+                style: {
+                  left: `${bodyBounds.left}px`,
+                  top: `${bodyBounds.top}px`,
+                  width: `${bodyBounds.width}px`,
+                  height: `${bodyBounds.height}px`,
+                },
+                onPointerDown: handleOverlayPointerDown,
+                onPointerMove: handleOverlayPointerMove,
+                onPointerUp: handleOverlayPointerUp,
+                onPointerLeave: () => { if (!dragRef.current) setHoverBox(null); },
+                onWheel: handleOverlayWheel,
+              },
+              h('div', { className: 'dsh-side-doc-banner' },
+                spaceHeld
+                  ? translate('docAnnotate.spaceHeldBanner')
+                  : (isHtmlWithoutProbe
+                    ? translate('docAnnotate.switchToAnnotatableHtmlHint')
+                    : (docKind === 'html'
+                      ? translate('docAnnotate.htmlUnifiedBanner')
+                      : translate('docAnnotate.activeBanner')))),
+              hoverBox && !dragBox && !draft
+                ? h('div', {
+                  className: 'dsh-side-doc-hover-box',
+                  style: {
+                    left: `${hoverBox.left - bodyBounds.left}px`,
+                    top: `${hoverBox.top - bodyBounds.top}px`,
+                    width: `${hoverBox.width}px`,
+                    height: `${hoverBox.height}px`,
+                  },
+                },
+                hoverBox.label ? h('span', { className: 'dsh-side-doc-hover-tag' }, hoverBox.label) : null)
+                : null,
+              dragBox
+                ? h('div', {
+                  className: 'dsh-side-doc-selection-box dsh-side-doc-selection-box--dim',
+                  style: {
+                    left: `${dragBox.left - bodyBounds.left}px`,
+                    top: `${dragBox.top - bodyBounds.top}px`,
+                    width: `${dragBox.width}px`,
+                    height: `${dragBox.height}px`,
+                  },
+                },
+                h('span', { className: 'dsh-side-doc-size-badge' }, `${Math.round(dragBox.width)} × ${Math.round(dragBox.height)}`))
+                : null,
+              draft
+                ? (draft.visual.mode === 'point'
+                  ? h('div', {
+                    className: 'dsh-side-doc-draft-point',
+                    style: {
+                      left: `${(draft.screenRect.left + draft.screenRect.right) / 2 - bodyBounds.left}px`,
+                      top: `${(draft.screenRect.top + draft.screenRect.bottom) / 2 - bodyBounds.top}px`,
+                    },
+                  })
+                  : h('div', {
+                    className: 'dsh-side-doc-selection-box dsh-side-doc-selection-box--draft dsh-side-doc-selection-box--dim',
+                    style: {
+                      left: `${draft.screenRect.left - bodyBounds.left}px`,
+                      top: `${draft.screenRect.top - bodyBounds.top}px`,
+                      width: `${Math.max(8, draft.screenRect.width)}px`,
+                      height: `${Math.max(8, draft.screenRect.height)}px`,
+                    },
+                  },
+                  h('span', { className: 'dsh-side-doc-size-badge' }, `${Math.round(draft.screenRect.width)} × ${Math.round(draft.screenRect.height)}`),
+                  h('span', { className: 'dsh-side-doc-draft-badge' }),
+                  ['nw', 'ne', 'sw', 'se'].map((corner) => h('span', {
+                    key: corner,
+                    className: `dsh-side-doc-resize-handle dsh-side-doc-resize-handle--${corner}`,
+                    'data-dsh-side-ui': 'doc-resize-handle',
+                    onPointerDown: (ev) => handleResizeHandleDown(corner, ev),
+                  }))))
+                : null)
+              : null,
+
+            // Codex-style comment capsule after picking a point or drawing a box
+            draft
+              ? (() => {
+                const capsuleW = Math.min(390, (window.innerWidth || 1024) - 24);
+                const pos = placeCapsuleNearRect(draft.screenRect, capsuleW, 54);
+                return h('div', {
+                  className: 'dsh-side-capsule dsh-side-doc-capsule',
+                  'data-dsh-side-ui': 'doc-annotate-capsule',
+                  role: 'dialog',
+                  style: { left: `${pos.left}px`, top: `${pos.top}px`, width: `${capsuleW}px` },
+                  onPointerDown: (e) => { e.stopPropagation(); },
+                },
+                draft.badgeLabel
+                  ? h('span', { className: 'dsh-side-doc-capsule-tag', title: draft.badgeLabel }, draft.badgeLabel)
+                  : null,
+                h('input', {
+                  ref: inputRef,
+                  type: 'text',
+                  className: 'dsh-side-capsule-input',
+                  value: comment,
+                  placeholder: translate('docAnnotate.placeholder'),
+                  onChange: (e) => {
+                    setComment(e.target.value);
+                    if (error) setError('');
+                  },
+                  onKeyDown: (e) => {
+                    if (e.isComposing || e.nativeEvent?.isComposing) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleSaveDraft();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setDraft(null);
+                      setComment('');
+                      setError('');
+                    }
+                  },
+                }),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-side-capsule-submit',
+                  title: translate('popover.save'),
+                  'aria-label': translate('popover.save'),
+                  disabled: busy,
+                  onClick: () => { void handleSaveDraft(); },
+                },
+                h('svg', {
+                  viewBox: '0 0 18 18', width: 18, height: 18, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true',
+                },
+                h('path', { d: 'M4 9.5L7.5 13L14 5.5' }))));
+              })()
+              : null,
+
+            // Marker popover when clicking a saved blue number pin
+            activeMarkerMenu
+              ? h('div', {
+                className: 'dsh-side-doc-marker-pop',
+                'data-dsh-side-ui': 'doc-marker-pop',
+                style: { left: `${activeMarkerMenu.left}px`, top: `${activeMarkerMenu.top}px` },
+                onPointerDown: (e) => { e.stopPropagation(); },
+              },
+              h('div', { className: 'dsh-side-doc-marker-pop-head' },
+                h('span', { className: 'dsh-side-doc-marker-pop-src' }, activeMarkerMenu.item.anchor?.label || ''),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-side-icon-btn dsh-side-icon-btn--danger',
+                  title: translate('annotations.delete'),
+                  onClick: async () => {
+                    const sid = getMainSessionId();
+                    const id = activeMarkerMenu.id;
+                    setActiveMarkerMenu(null);
+                    if (sid) await controller.deleteAnnotation({ sessionId: sid, id }).catch(() => {});
+                  },
+                }, '×')),
+              activeMarkerMenu.item.comment
+                ? h('div', { className: 'dsh-side-doc-marker-pop-body' }, activeMarkerMenu.item.comment)
+                : h('div', { className: 'dsh-side-doc-marker-pop-excerpt' }, activeMarkerMenu.item.selectedText))
+              : null,
+
+            // Codex-style hover tooltip under the toolbar toggle button
+            hoverTip && tipRect
+              ? h('div', {
+                className: 'dsh-side-doc-tooltip',
+                'data-dsh-side-ui': 'doc-annotate-tooltip',
+                style: {
+                  left: `${Math.max(12, Math.min(tipRect.left - 80, (window.innerWidth || 1024) - 310))}px`,
+                  top: `${tipRect.bottom + 8}px`,
+                },
+              },
+              translate('docAnnotate.tooltipPrefix'),
+              h('kbd', { className: 'dsh-side-doc-kbd' }, translate('docAnnotate.spaceKey')),
+              translate('docAnnotate.tooltipSuffix'))
+              : null)
+          : null;
+
+        return h(React.Fragment, null,
+          h('button', {
+            ref: btnRef,
+            type: 'button',
+            className: `dsh-side-doc-annotate-btn${active ? ' dsh-side-doc-annotate-btn--active' : ''}`,
+            'data-dsh-side-ui': 'doc-annotate-toggle',
+            'aria-pressed': String(active),
+            onMouseEnter: () => {
+              measureTip();
+              setHoverTip(true);
+            },
+            onMouseLeave: () => setHoverTip(false),
+            onClick: () => {
+              setHoverTip(false);
+              setActiveMarkerMenu(null);
+              setActive((prev) => {
+                const next = !prev;
+                if (!next) {
+                  setDraft(null);
+                  setHoverBox(null);
+                  setDragBox(null);
+                  setSpaceHeld(false);
+                }
+                return next;
+              });
+            },
+          },
+          renderAnnotateIcon(),
+          h('span', null, translate('docAnnotate.button'))),
+          renderPortal(overlayElements));
+      };
+    }
 
     // ---- src/client/api-client.js ----
     const LOCAL_CACHE_PREFIX = 'dsh-side.v1.bundle.';
     const ALL_SIDE_CHAT_IDS_KEY = 'dsh-side.v1.allSideChatIds';
+    const ATTACH_VISUAL_IMAGES_KEY = 'dsh-side.v1.attachVisualImages';
+
+    function readAttachVisualImagesPref() {
+      try {
+        const raw = window.localStorage.getItem(ATTACH_VISUAL_IMAGES_KEY);
+        if (raw === '0' || raw === 'false') return false;
+      } catch {
+        // Ignore storage errors.
+      }
+      return true;
+    }
+
+    function writeAttachVisualImagesPref(enabled) {
+      try {
+        window.localStorage.setItem(ATTACH_VISUAL_IMAGES_KEY, enabled ? '1' : '0');
+      } catch {
+        // Ignore storage errors.
+      }
+    }
 
     function readAllSideChatIds() {
       try {
@@ -2470,6 +5116,10 @@ window.__ModuleLoader__.load({
         this.knownSideChatIds = readAllSideChatIds();
         this.promotedSideChatIds = new Set();
         this.discardedSideChatIds = new Set();
+        this.attachVisualImages = readAttachVisualImagesPref();
+        this.visualBaseSnapshots = new Map();
+        this.visualThumbsByAnnotationId = new Map();
+        this.localVisualMetaByAnnotationId = new Map();
         this.globalHydrated = false;
         this.offline = false;
         this.lastError = '';
@@ -2615,26 +5265,143 @@ window.__ModuleLoader__.load({
         return bundle;
       }
 
+      getAttachVisualImages() {
+        return this.attachVisualImages !== false;
+      }
+
+      setAttachVisualImages(enabled) {
+        const next = Boolean(enabled);
+        if (this.attachVisualImages === next) return;
+        this.attachVisualImages = next;
+        writeAttachVisualImagesPref(next);
+        this._notify();
+      }
+
+      saveVisualBaseSnapshot(groupKey, snapshot) {
+        if (!groupKey || !snapshot) return;
+        this.visualBaseSnapshots.set(groupKey, snapshot);
+        this._notify();
+      }
+
+      getVisualBaseSnapshot(groupKey) {
+        if (!groupKey) return null;
+        return this.visualBaseSnapshots.get(groupKey) || null;
+      }
+
+      getVisualThumb(annotationId) {
+        if (!annotationId) return '';
+        return this.visualThumbsByAnnotationId.get(annotationId) || '';
+      }
+
+      hasVisualImageSnapshotsForAnnotations(annotations) {
+        const groups = groupVisualAnnotationsForImageExport(annotations);
+        return groups.some((g) => this.visualBaseSnapshots.has(g.groupKey));
+      }
+
+      _mergeLocalVisualMeta(bundle) {
+        if (!bundle || typeof bundle !== 'object') return bundle;
+        const hydrateList = (list) => (Array.isArray(list) ? list.map((item) => {
+          if (!item || !item.id) return item;
+          const existingVisual = normalizeVisualMeta(item.anchor?.visual);
+          if (existingVisual) {
+            this.localVisualMetaByAnnotationId.set(item.id, existingVisual);
+            return item;
+          }
+          const fallback = this.localVisualMetaByAnnotationId.get(item.id);
+          if (!fallback) return item;
+          return {
+            ...item,
+            anchor: {
+              ...(item.anchor || {}),
+              visual: fallback,
+            },
+          };
+        }) : []);
+        return {
+          ...bundle,
+          annotations: hydrateList(bundle.annotations),
+          parentAnnotations: hydrateList(bundle.parentAnnotations),
+        };
+      }
+
+      _pruneVisualCachesForResolved(resolvedItems) {
+        for (const item of resolvedItems || []) {
+          if (item?.id) this.visualThumbsByAnnotationId.delete(item.id);
+        }
+        const activeGroupKeys = new Set();
+        for (const bundle of this.bundles.values()) {
+          for (const ann of bundle?.annotations || []) {
+            if ((ann?.status || 'open') !== 'open') continue;
+            const v = normalizeVisualMeta(ann?.anchor?.visual);
+            if (v?.imageGroupKey) activeGroupKeys.add(v.imageGroupKey);
+          }
+        }
+        for (const key of [...this.visualBaseSnapshots.keys()]) {
+          if (!activeGroupKeys.has(key)) {
+            this.visualBaseSnapshots.delete(key);
+          }
+        }
+      }
+
+      async _prepareVisualImageAttachments(sessionId, pending, convService) {
+        const empty = { attachmentIds: [], attachedGroupKeys: new Set() };
+        if (!this.getAttachVisualImages() || !convService || typeof convService.createDrafts !== 'function') {
+          return empty;
+        }
+        const groups = groupVisualAnnotationsForImageExport(pending);
+        if (groups.length === 0) return empty;
+
+        const files = [];
+        const groupKeys = [];
+        for (const group of groups) {
+          const base = this.visualBaseSnapshots.get(group.groupKey);
+          if (!base) continue;
+          const canvas = renderAnnotatedGroupToCanvas(base, group.items);
+          if (!canvas) continue;
+          const safeName = (group.fileName || 'document').replace(/[^A-Za-z0-9._\u4e00-\u9fa5-]/g, '_');
+          const suffix = group.page ? `-p${group.page}` : '';
+          const file = await canvasToImageFile(canvas, `${safeName}${suffix}-annotated.png`);
+          if (file) {
+            files.push(file);
+            groupKeys.push(group.groupKey);
+          }
+        }
+        if (files.length === 0) return empty;
+
+        try {
+          const drafts = convService.createDrafts(sessionId, files, false);
+          const ids = Array.isArray(drafts) ? drafts.map((d) => d?.id).filter(Boolean) : [];
+          if (ids.length === 0) return empty;
+          return {
+            attachmentIds: ids,
+            attachedGroupKeys: new Set(groupKeys.slice(0, ids.length)),
+          };
+        } catch {
+          return empty;
+        }
+      }
+
       _setBundle(sessionId, bundle) {
         if (!sessionId) return;
-        if (sessionId === '__global__' && Array.isArray(bundle?.allSideChatIds)) {
+        const hydrated = this._mergeLocalVisualMeta(bundle);
+        if (sessionId === '__global__' && Array.isArray(hydrated?.allSideChatIds)) {
           this.globalHydrated = true;
-          const authoritative = new Set(bundle.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
+          const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
           this.knownSideChatIds = authoritative;
           writeAllSideChatIds(this.knownSideChatIds);
         } else {
           const idsToRemember = [];
-          if (Array.isArray(bundle?.allSideChatIds)) idsToRemember.push(...bundle.allSideChatIds);
-          if (Array.isArray(bundle?.sideChats)) {
-            for (const item of bundle.sideChats) {
+          if (Array.isArray(hydrated?.allSideChatIds)) idsToRemember.push(...hydrated.allSideChatIds);
+          if (Array.isArray(hydrated?.sideChats)) {
+            for (const item of hydrated.sideChats) {
               if (item?.sideSessionId) idsToRemember.push(item.sideSessionId);
             }
           }
-          if (bundle?.forkInfo?.sideSessionId) idsToRemember.push(bundle.forkInfo.sideSessionId);
+          if (hydrated?.forkInfo?.sideSessionId) idsToRemember.push(hydrated.forkInfo.sideSessionId);
           this._rememberSideChatIds(idsToRemember);
         }
-        this.bundles.set(sessionId, bundle);
-        writeLocalBundle(sessionId, bundle);
+        this.bundles.set(sessionId, hydrated);
+        writeLocalBundle(sessionId, hydrated);
         this._notify();
       }
 
@@ -2685,8 +5452,9 @@ window.__ModuleLoader__.load({
         return json.data;
       }
 
-      async addAnnotation({ sessionId, selectedText, comment = '', tag, anchor }) {
+      async addAnnotation({ sessionId, selectedText, comment = '', tag, anchor, visualThumbUrl = '' }) {
         const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+        const inputVisual = normalizeVisualMeta(anchor?.visual);
         let created;
         try {
           created = await this._post({
@@ -2715,6 +5483,21 @@ window.__ModuleLoader__.load({
             createdAt: now,
             updatedAt: now,
           };
+        }
+        if (inputVisual && created?.id) {
+          this.localVisualMetaByAnnotationId.set(created.id, inputVisual);
+          if (!created.anchor?.visual) {
+            created = {
+              ...created,
+              anchor: {
+                ...(created.anchor || {}),
+                visual: inputVisual,
+              },
+            };
+          }
+          if (visualThumbUrl) {
+            this.visualThumbsByAnnotationId.set(created.id, visualThumbUrl);
+          }
         }
         const current = this.getBundle(sessionId);
         this._setBundle(sessionId, {
@@ -3075,26 +5858,36 @@ window.__ModuleLoader__.load({
         const pending = this.getPendingComposerAnnotations(sessionId);
         if (!sessionId || pending.length === 0) return false;
         const lang = resolveActiveLocaleCode(this.ctx);
-        const payload = formatAttachedAnnotationsForSend(pending, '', { locale: lang });
         const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
         const binding = this.ctx.sessions?.binding?.(sessionId);
         if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+          const prepared = await this._prepareVisualImageAttachments(sessionId, pending, convService);
+          const payload = formatAttachedAnnotationsForSend(pending, '', {
+            locale: lang,
+            attachedImageGroups: prepared.attachedGroupKeys,
+          });
           const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
-          const outcome = await orig(binding.session, payload, [], 'queue');
+          const outcome = await orig(binding.session, payload, prepared.attachmentIds, 'queue');
           if (outcome && outcome.kind === 'success') {
             await Promise.all(
               pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
             );
+            this._pruneVisualCachesForResolved(pending);
             return true;
+          }
+          if (typeof convService.releaseDraftAttachment === 'function') {
+            for (const id of prepared.attachmentIds) convService.releaseDraftAttachment(id);
           }
           return false;
         }
+        const payload = formatAttachedAnnotationsForSend(pending, '', { locale: lang });
         if (binding?.session && typeof binding.session.prompt === 'function') {
           const res = await binding.session.prompt([{ type: 'text', text: payload }], 'queue');
           if (res && res.ok) {
             await Promise.all(
               pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
             );
+            this._pruneVisualCachesForResolved(pending);
             return true;
           }
         }
@@ -3116,24 +5909,43 @@ window.__ModuleLoader__.load({
             return original(session, text, attachmentIds, mode, signal, accept);
           }
           const lang = resolveActiveLocaleCode(controller.ctx);
-          const enrichedText = formatAttachedAnnotationsForSend(pending, text, { locale: lang });
+          const prepared = await controller._prepareVisualImageAttachments(sid, pending, conversationService);
+          const enrichedText = formatAttachedAnnotationsForSend(pending, text, {
+            locale: lang,
+            attachedImageGroups: prepared.attachedGroupKeys,
+          });
+          const mergedAttachmentIds = [
+            ...(Array.isArray(attachmentIds) ? attachmentIds : []),
+            ...prepared.attachmentIds,
+          ];
           let markedSent = false;
           const markSentOnce = () => {
             if (markedSent) return;
             markedSent = true;
             void Promise.all(
               pending.map((item) => controller.updateAnnotation({ sessionId: sid, id: item.id, status: 'resolved' }).catch(() => null)),
-            );
+            ).finally(() => {
+              controller._pruneVisualCachesForResolved(pending);
+            });
           };
           const wrappedAccept = () => {
             markSentOnce();
             accept?.();
           };
-          const outcome = await original(session, enrichedText, attachmentIds, mode, signal, wrappedAccept);
-          if (outcome && outcome.kind === 'success') {
-            markSentOnce();
+          try {
+            const outcome = await original(session, enrichedText, mergedAttachmentIds, mode, signal, wrappedAccept);
+            if (outcome && outcome.kind === 'success') {
+              markSentOnce();
+            } else if (typeof conversationService.releaseDraftAttachment === 'function') {
+              for (const id of prepared.attachmentIds) conversationService.releaseDraftAttachment(id);
+            }
+            return outcome;
+          } catch (err) {
+            if (typeof conversationService.releaseDraftAttachment === 'function') {
+              for (const id of prepared.attachmentIds) conversationService.releaseDraftAttachment(id);
+            }
+            throw err;
           }
-          return outcome;
         };
         conversationService.__dshSideOriginalSendSession = original;
         conversationService.sendSession = wrapped;
@@ -5225,6 +8037,12 @@ window.__ModuleLoader__.load({
         void tick;
 
         const pending = sessionId ? controller.getPendingComposerAnnotations(sessionId) : [];
+        const hasVisualSnapshots = pending.length > 0 && typeof controller.hasVisualImageSnapshotsForAnnotations === 'function'
+          ? controller.hasVisualImageSnapshotsForAnnotations(pending)
+          : false;
+        const attachVisualImages = typeof controller.getAttachVisualImages === 'function'
+          ? controller.getAttachVisualImages()
+          : true;
 
         const measureAnchor = React.useCallback(() => {
           if (!chipRef.current) return;
@@ -5456,12 +8274,19 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-side-dock-list' },
             pending.map((item, idx) => {
               const isEditing = editingId === item.id;
+              const visual = item.anchor?.visual || null;
+              const thumbUrl = visual && typeof controller.getVisualThumb === 'function'
+                ? controller.getVisualThumb(item.id)
+                : '';
+              const sectionLabel = visual
+                ? (visual.kind === 'html' ? translate('dock.htmlElement') : translate('dock.visualRegion'))
+                : translate('dock.selectedText');
               return h('div', { key: item.id, className: 'dsh-side-dock-item' },
                 h('div', { className: 'dsh-side-dock-num' }, `${idx + 1}.`),
                 h('div', { className: 'dsh-side-dock-content' },
                   h('div', { className: 'dsh-side-dock-item-top' },
                     h('div', { className: 'dsh-side-dock-label' },
-                      translate('dock.selectedText'),
+                      sectionLabel,
                       item.anchor?.label
                         ? h('span', { className: 'dsh-side-dock-source' }, item.anchor.label)
                         : null),
@@ -5489,10 +8314,18 @@ window.__ModuleLoader__.load({
                       },
                       h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
                         h('path', { d: 'M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2' }))))),
+                  thumbUrl
+                    ? h('div', { className: 'dsh-side-dock-thumb-wrap' },
+                      h('img', {
+                        src: thumbUrl,
+                        alt: item.anchor?.label || translate('dock.visualRegion'),
+                        className: 'dsh-side-dock-thumb',
+                      }))
+                    : null,
                   h('div', {
                     className: 'dsh-side-dock-selected',
-                    title: translate('annotations.locate'),
-                    onClick: () => { highlights.locateAndPulse(item); },
+                    title: visual ? (visual.selector || visual.filePath || '') : translate('annotations.locate'),
+                    onClick: () => { if (!visual) highlights.locateAndPulse(item); },
                   }, item.selectedText),
                   (isEditing || item.comment)
                     ? h('div', { className: 'dsh-side-dock-label', style: { marginTop: '6px' } }, translate('dock.userComment'))
@@ -5528,7 +8361,17 @@ window.__ModuleLoader__.load({
                     : (item.comment ? h('div', { className: 'dsh-side-dock-comment' }, item.comment) : null)));
             })),
           h('div', { className: 'dsh-side-dock-footer' },
-            h('span', { className: 'dsh-side-dock-hint' }, translate('dock.willAttachHint')),
+            hasVisualSnapshots
+              ? h('label', { className: 'dsh-side-dock-img-toggle' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: attachVisualImages,
+                  onChange: (e) => {
+                    controller.setAttachVisualImages?.(e.target.checked);
+                  },
+                }),
+                h('span', null, translate('dock.attachAnnotatedImages')))
+              : h('span', { className: 'dsh-side-dock-hint' }, translate('dock.willAttachHint')),
             h('div', { className: 'dsh-side-dock-footer-actions' },
               h('button', {
                 type: 'button',
@@ -5734,8 +8577,11 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-side-dock-num' }, `${idx + 1}.`),
               h('div', { className: 'dsh-side-dock-content' },
                 h('div', { className: 'dsh-side-dock-label' },
-                  translate('dock.selectedText'),
+                  item.selector ? translate('dock.htmlElement') : (item.location ? translate('dock.visualRegion') : translate('dock.selectedText')),
                   item.source ? h('span', { className: 'dsh-side-dock-source' }, item.source) : null),
+                item.location
+                  ? h('div', { className: 'dsh-side-sent-location' }, item.location)
+                  : null,
                 h('div', { className: 'dsh-side-dock-selected', style: { cursor: 'default' } }, item.selectedText),
                 item.comment
                   ? h(React.Fragment, null,
@@ -6605,6 +9451,12 @@ window.__ModuleLoader__.load({
         const EditableUserMessageNodeView = createEditableUserMessageNodeView(React, {
           ctx, controller, translate,
         });
+        const AnnotatableHtmlBody = createAnnotatableHtmlBody(React, {
+          translate,
+        });
+        const DocumentAnnotateAction = createDocumentAnnotateAction(React, ReactDOM, {
+          ctx, controller, translate,
+        });
 
         const wireOptional = (deps, fn) => {
           if (typeof ctx.inject === 'function') {
@@ -6766,6 +9618,31 @@ window.__ModuleLoader__.load({
           order: 99,
           locale: LOCALE_NS,
         }, ComposerNotesDock));
+
+        ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
+          name: 'sidebar.right.tab.document',
+          key: HTML_ANNOTATE_PREVIEW_ID,
+          priority: -10,
+          locale: LOCALE_NS,
+          inject: () => ({
+            readRelated: (address, relativePath, signal) => {
+              const parsed = parseSessionFileResourceAddress(address);
+              const remoteSvc = typeof ctx.get === 'function' ? ctx.get('remote') : ctx.remote;
+              const wsFiles = remoteSvc?.workspaceFiles;
+              if (!parsed || typeof wsFiles?.readBytes !== 'function') {
+                return Promise.resolve({ ok: false });
+              }
+              return wsFiles.readBytes(parsed.sessionId, relativePath, { baseFile: parsed.path }, signal);
+            },
+          }),
+        }, AnnotatableHtmlBody));
+
+        ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
+          name: 'sidebar.right.tab.document.actions',
+          id: 'dsh-side-doc-annotate',
+          order: 10,
+          locale: LOCALE_NS,
+        }, DocumentAnnotateAction));
 
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',

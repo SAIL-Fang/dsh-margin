@@ -50,6 +50,12 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
     void tick;
 
     const pending = sessionId ? controller.getPendingComposerAnnotations(sessionId) : [];
+    const hasVisualSnapshots = pending.length > 0 && typeof controller.hasVisualImageSnapshotsForAnnotations === 'function'
+      ? controller.hasVisualImageSnapshotsForAnnotations(pending)
+      : false;
+    const attachVisualImages = typeof controller.getAttachVisualImages === 'function'
+      ? controller.getAttachVisualImages()
+      : true;
 
     const measureAnchor = React.useCallback(() => {
       if (!chipRef.current) return;
@@ -281,12 +287,19 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
       h('div', { className: 'dsh-side-dock-list' },
         pending.map((item, idx) => {
           const isEditing = editingId === item.id;
+          const visual = item.anchor?.visual || null;
+          const thumbUrl = visual && typeof controller.getVisualThumb === 'function'
+            ? controller.getVisualThumb(item.id)
+            : '';
+          const sectionLabel = visual
+            ? (visual.kind === 'html' ? translate('dock.htmlElement') : translate('dock.visualRegion'))
+            : translate('dock.selectedText');
           return h('div', { key: item.id, className: 'dsh-side-dock-item' },
             h('div', { className: 'dsh-side-dock-num' }, `${idx + 1}.`),
             h('div', { className: 'dsh-side-dock-content' },
               h('div', { className: 'dsh-side-dock-item-top' },
                 h('div', { className: 'dsh-side-dock-label' },
-                  translate('dock.selectedText'),
+                  sectionLabel,
                   item.anchor?.label
                     ? h('span', { className: 'dsh-side-dock-source' }, item.anchor.label)
                     : null),
@@ -314,10 +327,18 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
                   },
                   h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
                     h('path', { d: 'M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2' }))))),
+              thumbUrl
+                ? h('div', { className: 'dsh-side-dock-thumb-wrap' },
+                  h('img', {
+                    src: thumbUrl,
+                    alt: item.anchor?.label || translate('dock.visualRegion'),
+                    className: 'dsh-side-dock-thumb',
+                  }))
+                : null,
               h('div', {
                 className: 'dsh-side-dock-selected',
-                title: translate('annotations.locate'),
-                onClick: () => { highlights.locateAndPulse(item); },
+                title: visual ? (visual.selector || visual.filePath || '') : translate('annotations.locate'),
+                onClick: () => { if (!visual) highlights.locateAndPulse(item); },
               }, item.selectedText),
               (isEditing || item.comment)
                 ? h('div', { className: 'dsh-side-dock-label', style: { marginTop: '6px' } }, translate('dock.userComment'))
@@ -353,7 +374,17 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
                 : (item.comment ? h('div', { className: 'dsh-side-dock-comment' }, item.comment) : null)));
         })),
       h('div', { className: 'dsh-side-dock-footer' },
-        h('span', { className: 'dsh-side-dock-hint' }, translate('dock.willAttachHint')),
+        hasVisualSnapshots
+          ? h('label', { className: 'dsh-side-dock-img-toggle' },
+            h('input', {
+              type: 'checkbox',
+              checked: attachVisualImages,
+              onChange: (e) => {
+                controller.setAttachVisualImages?.(e.target.checked);
+              },
+            }),
+            h('span', null, translate('dock.attachAnnotatedImages')))
+          : h('span', { className: 'dsh-side-dock-hint' }, translate('dock.willAttachHint')),
         h('div', { className: 'dsh-side-dock-footer-actions' },
           h('button', {
             type: 'button',

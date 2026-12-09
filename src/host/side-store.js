@@ -11,6 +11,7 @@ import {
   isValidTag,
   sanitizeString,
 } from '../shared/constants.js';
+import { normalizeVisualMeta } from '../shared/visual-annotation.js';
 
 export class SideStoreError extends Error {
   constructor(code, message, status = 400) {
@@ -30,13 +31,18 @@ export function resolveDefaultStoragePath() {
 
 function normalizeAnchor(rawAnchor, selectedText) {
   const src = rawAnchor && typeof rawAnchor === 'object' ? rawAnchor : {};
-  return {
+  const visual = normalizeVisualMeta(src.visual);
+  const anchor = {
     exact: sanitizeString(typeof src.exact === 'string' && src.exact ? src.exact : selectedText, MAX_SELECTED_TEXT),
     prefix: typeof src.prefix === 'string' ? src.prefix.slice(-MAX_ANCHOR_CONTEXT) : '',
     suffix: typeof src.suffix === 'string' ? src.suffix.slice(0, MAX_ANCHOR_CONTEXT) : '',
     sourceKind: typeof src.sourceKind === 'string' && src.sourceKind.trim() ? src.sourceKind.trim().slice(0, 40) : 'chat',
     label: typeof src.label === 'string' ? src.label.trim().slice(0, 120) : '',
   };
+  if (visual) {
+    anchor.visual = visual;
+  }
+  return anchor;
 }
 
 function emptyState() {

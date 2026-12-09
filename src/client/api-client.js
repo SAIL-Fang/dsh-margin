@@ -6,9 +6,36 @@ import {
 } from '../shared/constants.js';
 import { buildForkTitle, chooseForkStrategy } from '../shared/fork-context.js';
 import { formatAttachedAnnotationsForSend, formatBlockquote } from '../shared/review-formatter.js';
+import {
+  groupVisualAnnotationsForImageExport,
+  normalizeVisualMeta,
+} from '../shared/visual-annotation.js';
+import {
+  canvasToImageFile,
+  renderAnnotatedGroupToCanvas,
+} from './document-annotate.js';
 
 const LOCAL_CACHE_PREFIX = 'dsh-side.v1.bundle.';
 const ALL_SIDE_CHAT_IDS_KEY = 'dsh-side.v1.allSideChatIds';
+const ATTACH_VISUAL_IMAGES_KEY = 'dsh-side.v1.attachVisualImages';
+
+function readAttachVisualImagesPref() {
+  try {
+    const raw = window.localStorage.getItem(ATTACH_VISUAL_IMAGES_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage errors.
+  }
+  return true;
+}
+
+function writeAttachVisualImagesPref(enabled) {
+  try {
+    window.localStorage.setItem(ATTACH_VISUAL_IMAGES_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function readAllSideChatIds() {
   try {
@@ -100,6 +127,10 @@ export class SideClientController {
     this.knownSideChatIds = readAllSideChatIds();
     this.promotedSideChatIds = new Set();
     this.discardedSideChatIds = new Set();
+    this.attachVisualImages = readAttachVisualImagesPref();
+    this.visualBaseSnapshots = new Map();
+    this.visualThumbsByAnnotationId = new Map();
+    this.localVisualMetaByAnnotationId = new Map();
     this.globalHydrated = false;
     this.offline = false;
     this.lastError = '';
@@ -245,26 +276,143 @@ export class SideClientController {
     return bundle;
   }
 
+  getAttachVisualImages() {
+    return this.attachVisualImages !== false;
+  }
+
+  setAttachVisualImages(enabled) {
+    const next = Boolean(enabled);
+    if (this.attachVisualImages === next) return;
+    this.attachVisualImages = next;
+    writeAttachVisualImagesPref(next);
+    this._notify();
+  }
+
+  saveVisualBaseSnapshot(groupKey, snapshot) {
+    if (!groupKey || !snapshot) return;
+    this.visualBaseSnapshots.set(groupKey, snapshot);
+    this._notify();
+  }
+
+  getVisualBaseSnapshot(groupKey) {
+    if (!groupKey) return null;
+    return this.visualBaseSnapshots.get(groupKey) || null;
+  }
+
+  getVisualThumb(annotationId) {
+    if (!annotationId) return '';
+    return this.visualThumbsByAnnotationId.get(annotationId) || '';
+  }
+
+  hasVisualImageSnapshotsForAnnotations(annotations) {
+    const groups = groupVisualAnnotationsForImageExport(annotations);
+    return groups.some((g) => this.visualBaseSnapshots.has(g.groupKey));
+  }
+
+  _mergeLocalVisualMeta(bundle) {
+    if (!bundle || typeof bundle !== 'object') return bundle;
+    const hydrateList = (list) => (Array.isArray(list) ? list.map((item) => {
+      if (!item || !item.id) return item;
+      const existingVisual = normalizeVisualMeta(item.anchor?.visual);
+      if (existingVisual) {
+        this.localVisualMetaByAnnotationId.set(item.id, existingVisual);
+        return item;
+      }
+      const fallback = this.localVisualMetaByAnnotationId.get(item.id);
+      if (!fallback) return item;
+      return {
+        ...item,
+        anchor: {
+          ...(item.anchor || {}),
+          visual: fallback,
+        },
+      };
+    }) : []);
+    return {
+      ...bundle,
+      annotations: hydrateList(bundle.annotations),
+      parentAnnotations: hydrateList(bundle.parentAnnotations),
+    };
+  }
+
+  _pruneVisualCachesForResolved(resolvedItems) {
+    for (const item of resolvedItems || []) {
+      if (item?.id) this.visualThumbsByAnnotationId.delete(item.id);
+    }
+    const activeGroupKeys = new Set();
+    for (const bundle of this.bundles.values()) {
+      for (const ann of bundle?.annotations || []) {
+        if ((ann?.status || 'open') !== 'open') continue;
+        const v = normalizeVisualMeta(ann?.anchor?.visual);
+        if (v?.imageGroupKey) activeGroupKeys.add(v.imageGroupKey);
+      }
+    }
+    for (const key of [...this.visualBaseSnapshots.keys()]) {
+      if (!activeGroupKeys.has(key)) {
+        this.visualBaseSnapshots.delete(key);
+      }
+    }
+  }
+
+  async _prepareVisualImageAttachments(sessionId, pending, convService) {
+    const empty = { attachmentIds: [], attachedGroupKeys: new Set() };
+    if (!this.getAttachVisualImages() || !convService || typeof convService.createDrafts !== 'function') {
+      return empty;
+    }
+    const groups = groupVisualAnnotationsForImageExport(pending);
+    if (groups.length === 0) return empty;
+
+    const files = [];
+    const groupKeys = [];
+    for (const group of groups) {
+      const base = this.visualBaseSnapshots.get(group.groupKey);
+      if (!base) continue;
+      const canvas = renderAnnotatedGroupToCanvas(base, group.items);
+      if (!canvas) continue;
+      const safeName = (group.fileName || 'document').replace(/[^A-Za-z0-9._\u4e00-\u9fa5-]/g, '_');
+      const suffix = group.page ? `-p${group.page}` : '';
+      const file = await canvasToImageFile(canvas, `${safeName}${suffix}-annotated.png`);
+      if (file) {
+        files.push(file);
+        groupKeys.push(group.groupKey);
+      }
+    }
+    if (files.length === 0) return empty;
+
+    try {
+      const drafts = convService.createDrafts(sessionId, files, false);
+      const ids = Array.isArray(drafts) ? drafts.map((d) => d?.id).filter(Boolean) : [];
+      if (ids.length === 0) return empty;
+      return {
+        attachmentIds: ids,
+        attachedGroupKeys: new Set(groupKeys.slice(0, ids.length)),
+      };
+    } catch {
+      return empty;
+    }
+  }
+
   _setBundle(sessionId, bundle) {
     if (!sessionId) return;
-    if (sessionId === '__global__' && Array.isArray(bundle?.allSideChatIds)) {
+    const hydrated = this._mergeLocalVisualMeta(bundle);
+    if (sessionId === '__global__' && Array.isArray(hydrated?.allSideChatIds)) {
       this.globalHydrated = true;
-      const authoritative = new Set(bundle.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
+      const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
       this.knownSideChatIds = authoritative;
       writeAllSideChatIds(this.knownSideChatIds);
     } else {
       const idsToRemember = [];
-      if (Array.isArray(bundle?.allSideChatIds)) idsToRemember.push(...bundle.allSideChatIds);
-      if (Array.isArray(bundle?.sideChats)) {
-        for (const item of bundle.sideChats) {
+      if (Array.isArray(hydrated?.allSideChatIds)) idsToRemember.push(...hydrated.allSideChatIds);
+      if (Array.isArray(hydrated?.sideChats)) {
+        for (const item of hydrated.sideChats) {
           if (item?.sideSessionId) idsToRemember.push(item.sideSessionId);
         }
       }
-      if (bundle?.forkInfo?.sideSessionId) idsToRemember.push(bundle.forkInfo.sideSessionId);
+      if (hydrated?.forkInfo?.sideSessionId) idsToRemember.push(hydrated.forkInfo.sideSessionId);
       this._rememberSideChatIds(idsToRemember);
     }
-    this.bundles.set(sessionId, bundle);
-    writeLocalBundle(sessionId, bundle);
+    this.bundles.set(sessionId, hydrated);
+    writeLocalBundle(sessionId, hydrated);
     this._notify();
   }
 
@@ -315,8 +463,9 @@ export class SideClientController {
     return json.data;
   }
 
-  async addAnnotation({ sessionId, selectedText, comment = '', tag, anchor }) {
+  async addAnnotation({ sessionId, selectedText, comment = '', tag, anchor, visualThumbUrl = '' }) {
     const cleanComment = typeof comment === 'string' ? comment.trim() : '';
+    const inputVisual = normalizeVisualMeta(anchor?.visual);
     let created;
     try {
       created = await this._post({
@@ -345,6 +494,21 @@ export class SideClientController {
         createdAt: now,
         updatedAt: now,
       };
+    }
+    if (inputVisual && created?.id) {
+      this.localVisualMetaByAnnotationId.set(created.id, inputVisual);
+      if (!created.anchor?.visual) {
+        created = {
+          ...created,
+          anchor: {
+            ...(created.anchor || {}),
+            visual: inputVisual,
+          },
+        };
+      }
+      if (visualThumbUrl) {
+        this.visualThumbsByAnnotationId.set(created.id, visualThumbUrl);
+      }
     }
     const current = this.getBundle(sessionId);
     this._setBundle(sessionId, {
@@ -705,26 +869,36 @@ export class SideClientController {
     const pending = this.getPendingComposerAnnotations(sessionId);
     if (!sessionId || pending.length === 0) return false;
     const lang = resolveActiveLocaleCode(this.ctx);
-    const payload = formatAttachedAnnotationsForSend(pending, '', { locale: lang });
     const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
     const binding = this.ctx.sessions?.binding?.(sessionId);
     if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+      const prepared = await this._prepareVisualImageAttachments(sessionId, pending, convService);
+      const payload = formatAttachedAnnotationsForSend(pending, '', {
+        locale: lang,
+        attachedImageGroups: prepared.attachedGroupKeys,
+      });
       const orig = convService.__dshSideOriginalSendSession || convService.sendSession.bind(convService);
-      const outcome = await orig(binding.session, payload, [], 'queue');
+      const outcome = await orig(binding.session, payload, prepared.attachmentIds, 'queue');
       if (outcome && outcome.kind === 'success') {
         await Promise.all(
           pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
         );
+        this._pruneVisualCachesForResolved(pending);
         return true;
+      }
+      if (typeof convService.releaseDraftAttachment === 'function') {
+        for (const id of prepared.attachmentIds) convService.releaseDraftAttachment(id);
       }
       return false;
     }
+    const payload = formatAttachedAnnotationsForSend(pending, '', { locale: lang });
     if (binding?.session && typeof binding.session.prompt === 'function') {
       const res = await binding.session.prompt([{ type: 'text', text: payload }], 'queue');
       if (res && res.ok) {
         await Promise.all(
           pending.map((item) => this.updateAnnotation({ sessionId, id: item.id, status: 'resolved' }).catch(() => null)),
         );
+        this._pruneVisualCachesForResolved(pending);
         return true;
       }
     }
@@ -746,24 +920,43 @@ export class SideClientController {
         return original(session, text, attachmentIds, mode, signal, accept);
       }
       const lang = resolveActiveLocaleCode(controller.ctx);
-      const enrichedText = formatAttachedAnnotationsForSend(pending, text, { locale: lang });
+      const prepared = await controller._prepareVisualImageAttachments(sid, pending, conversationService);
+      const enrichedText = formatAttachedAnnotationsForSend(pending, text, {
+        locale: lang,
+        attachedImageGroups: prepared.attachedGroupKeys,
+      });
+      const mergedAttachmentIds = [
+        ...(Array.isArray(attachmentIds) ? attachmentIds : []),
+        ...prepared.attachmentIds,
+      ];
       let markedSent = false;
       const markSentOnce = () => {
         if (markedSent) return;
         markedSent = true;
         void Promise.all(
           pending.map((item) => controller.updateAnnotation({ sessionId: sid, id: item.id, status: 'resolved' }).catch(() => null)),
-        );
+        ).finally(() => {
+          controller._pruneVisualCachesForResolved(pending);
+        });
       };
       const wrappedAccept = () => {
         markSentOnce();
         accept?.();
       };
-      const outcome = await original(session, enrichedText, attachmentIds, mode, signal, wrappedAccept);
-      if (outcome && outcome.kind === 'success') {
-        markSentOnce();
+      try {
+        const outcome = await original(session, enrichedText, mergedAttachmentIds, mode, signal, wrappedAccept);
+        if (outcome && outcome.kind === 'success') {
+          markSentOnce();
+        } else if (typeof conversationService.releaseDraftAttachment === 'function') {
+          for (const id of prepared.attachmentIds) conversationService.releaseDraftAttachment(id);
+        }
+        return outcome;
+      } catch (err) {
+        if (typeof conversationService.releaseDraftAttachment === 'function') {
+          for (const id of prepared.attachmentIds) conversationService.releaseDraftAttachment(id);
+        }
+        throw err;
       }
-      return outcome;
     };
     conversationService.__dshSideOriginalSendSession = original;
     conversationService.sendSession = wrapped;

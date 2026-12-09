@@ -68,10 +68,10 @@ github:SAIL-Fang/dsh-margin
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### 方式二：安装预构建 Release 包
+### 方式二：安装指定版本标签（锁定 `v1.2.1`）
 
 ```sh
-dsh plugin add https://github.com/SAIL-Fang/dsh-margin/releases/download/v1.2.1/dsh-margin-1.2.1.tgz
+dsh plugin add github:SAIL-Fang/dsh-margin#v1.2.1
 ```
 
 安装启用后重启一次 DeepSeek Harness 即可加载全部宿主与前端能力。

@@ -69,10 +69,10 @@ Or via CLI:
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### Option 2: From prebuilt GitHub Release tarball
+### Option 2: Install a pinned Release tag (`v1.2.1`)
 
 ```sh
-dsh plugin add https://github.com/SAIL-Fang/dsh-margin/releases/download/v1.2.1/dsh-margin-1.2.1.tgz
+dsh plugin add github:SAIL-Fang/dsh-margin#v1.2.1
 ```
 
 Restart DeepSeek Harness after installing so Host endpoints (`/api/dsh-side`, `dsh_side_notes`, `llm/stream` filter) activate.

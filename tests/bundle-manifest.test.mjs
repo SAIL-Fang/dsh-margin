@@ -21,15 +21,15 @@ test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy D
   assert.ok(Array.isArray(pkg.dsh?.client?.inject) && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'));
 
   for (const [localeFile, expectedDetail] of [
-    ['locale/en.json', 'README.md'],
-    ['locale/zh.json', 'README.zh.md'],
+    ['locale/en.json', 'docs/DETAIL.md'],
+    ['locale/zh.json', 'docs/DETAIL.zh.md'],
   ]) {
     const loc = JSON.parse(readFileSync(path.join(rootDir, localeFile), 'utf8'));
     assert.ok(loc.meta?.title && loc.meta.title.length > 0);
     assert.ok(loc.meta?.description && loc.meta.description.length > 20);
     assert.equal(loc.meta?.detail, expectedDetail);
     const detailText = readFileSync(path.join(rootDir, loc.meta.detail), 'utf8').trim();
-    assert.match(detailText, /!\[[^\]]+\]\(assets\/screenshots\/01-inline-annotations\.png\)/);
+    assert.match(detailText, /!\[[^\]]+\]\(\.\.\/assets\/screenshots\/01-inline-annotations\.png\)/);
   }
 
   const iconStat = statSync(path.join(rootDir, 'icon.svg'));

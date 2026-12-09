@@ -2,6 +2,6 @@
   "meta": {
     "title": "dsh-margin",
     "description": "划词胶囊注释与高亮批注、最近消息原地编辑改写（含 /skill 补全与附图保留）、PPT/Word/PDF/图片/HTML 文档预览画框批注、Codex 风格侧边栏分支对话，以及 Cmd+F 会话内搜索。",
-    "detail": "README.zh.md"
+    "detail": "docs/DETAIL.zh.md"
   }
 }

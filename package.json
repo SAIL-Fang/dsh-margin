@@ -8,7 +8,7 @@
   "homepage": "https://github.com/SAIL-Fang/dsh-margin#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/SAIL-Fang/dsh-margin.git"
+    "url": "git+https://github.com/SAIL-Fang/dsh-margin.git"
   },
   "bugs": {
     "url": "https://github.com/SAIL-Fang/dsh-margin/issues"

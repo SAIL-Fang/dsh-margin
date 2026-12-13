@@ -1,9 +1,13 @@
 name: publish
 
-# Publishes to npm from CI using Trusted Publishing (OIDC) — no NPM_TOKEN secret.
-# One-time setup (already done by the maintainer):
-#   npm trust github <package> --file .github/workflows/publish.yml --yes
-# Release flow afterwards: bump "version" in package.json, commit, then
+# Publishes to npm from CI when a v* tag is pushed.
+#
+# One-time setup: add a repository secret named NPM_TOKEN — a granular access
+# token scoped to @sail-fang/dsh-margin with read/write permission and
+# "bypass 2FA" enabled (npm tokens without it cannot publish):
+#   https://github.com/SAIL-Fang/dsh-margin/settings/secrets/actions
+#
+# Release flow: bump "version" in package.json, commit, then
 #   git tag v<version> && git push origin v<version>
 on:
   push:
@@ -12,7 +16,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # required for the OIDC token npm exchanges for a short-lived publish credential
+  id-token: write # required for provenance attestation
 
 jobs:
   publish:
@@ -23,10 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      # Trusted publishing needs npm >= 11.5.1; the bundled npm is older.
-      - name: Upgrade npm
-        run: npm install -g npm@latest
+          registry-url: 'https://registry.npmjs.org'
 
       - name: Show versions
         run: node --version && npm --version
@@ -60,4 +61,11 @@ jobs:
 
       - name: Publish
         if: steps.check.outputs.exists == 'false'
-        run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::error::NPM_TOKEN repository secret is not set; see the header of this workflow."
+            exit 1
+          fi
+          npm publish --access public --provenance

@@ -93,6 +93,20 @@ npm run build:client
 npm test
 ```
 
+## 发布流程
+
+```sh
+npm version patch   # 或 minor / major
+git push --follow-tags
+```
+
+推送 `v*` 标签会触发 `.github/workflows/publish.yml`，带 provenance 发布到 npm。
+工作流需要一个仓库密钥 `NPM_TOKEN`：为 `@sail-fang/dsh-margin` 生成 granular access token，
+权限选 read/write，并勾选 **bypass 2FA**：
+<https://github.com/SAIL-Fang/dsh-margin/settings/secrets/actions>
+
+也可以在本机手动发布：`npm test` 后执行 `npm publish --access public`。
+
 ## 开源协议
 
 [MIT](LICENSE)

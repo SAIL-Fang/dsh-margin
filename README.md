@@ -94,6 +94,22 @@ npm run build:client
 npm test
 ```
 
+## Releasing
+
+```sh
+npm version patch   # or minor / major
+git push --follow-tags
+```
+
+Pushing a `v*` tag runs `.github/workflows/publish.yml`, which publishes the
+package to npm with provenance. The workflow needs one repository secret,
+`NPM_TOKEN` — a granular access token for `@sail-fang/dsh-margin` with
+read/write permission and **bypass 2FA** enabled:
+<https://github.com/SAIL-Fang/dsh-margin/settings/secrets/actions>
+
+To publish from your own machine instead, run `npm publish --access public`
+from the repository root after `npm test`.
+
 ## License
 
 [MIT](LICENSE)

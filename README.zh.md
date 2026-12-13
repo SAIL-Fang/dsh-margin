@@ -54,7 +54,15 @@
 
 ## 安装方式
 
-### 方式一：应用内安装 / CLI 从 GitHub 直接安装（免构建）
+### 方式一：从 npm 安装（推荐）
+
+```sh
+dsh plugin add @sail-fang/dsh-margin
+```
+
+或在 DSH **插件 → 添加插件** 中输入 `@sail-fang/dsh-margin`。
+
+### 方式二：应用内安装 / CLI 从 GitHub 直接安装（跟随 `main`，免构建）
 
 在 DSH **插件 → 添加插件** 中输入：
 
@@ -68,7 +76,7 @@ github:SAIL-Fang/dsh-margin
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### 方式二：安装指定版本标签（锁定 `v1.2.1`）
+### 方式三：安装指定版本标签（锁定 `v1.2.1`）
 
 ```sh
 dsh plugin add github:SAIL-Fang/dsh-margin#v1.2.1

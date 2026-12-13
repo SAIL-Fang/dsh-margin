@@ -2,6 +2,7 @@ import {
   ANNOTATIONS_KIND,
   ANNOTATIONS_TAB_ID,
   LOCALE_NS,
+  PLUGIN_PACKAGE_NAME,
   SIDE_CHAT_ADDRESS_PREFIX,
   SIDE_CHAT_KIND,
   SIDE_CHAT_PROTOCOL,
@@ -348,7 +349,7 @@ export function createClientPlugin(React, ReactDOM = null) {
   }
 
   return {
-    name: 'dsh-margin',
+    name: PLUGIN_PACKAGE_NAME,
     inject: ['slots', 'locale', 'sessions', 'sidebarRight'],
     apply,
   };

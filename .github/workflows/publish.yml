@@ -1,0 +1,63 @@
+name: publish
+
+# Publishes to npm from CI using Trusted Publishing (OIDC) — no NPM_TOKEN secret.
+# One-time setup (already done by the maintainer):
+#   npm trust github <package> --file .github/workflows/publish.yml --yes
+# Release flow afterwards: bump "version" in package.json, commit, then
+#   git tag v<version> && git push origin v<version>
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write # required for the OIDC token npm exchanges for a short-lived publish credential
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Trusted publishing needs npm >= 11.5.1; the bundled npm is older.
+      - name: Upgrade npm
+        run: npm install -g npm@latest
+
+      - name: Show versions
+        run: node --version && npm --version
+
+      # The package has zero runtime and zero dev dependencies, so there is
+      # nothing to install — only the checks to run.
+      - name: Verify tag matches package.json version
+        run: |
+          target="v$(node -p "require('./package.json').version")"
+          if [ "$target" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json ($target)" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test
+
+      # Re-pushing an existing tag, or tagging a version that was already
+      # published by hand, must not fail the run.
+      - name: Check registry for this version
+        id: check
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "already published: $name@$version"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish
+        if: steps.check.outputs.exists == 'false'
+        run: npm publish --access public --provenance

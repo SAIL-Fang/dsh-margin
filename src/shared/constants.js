@@ -1,4 +1,7 @@
 export const PLUGIN_ID = 'dsh-margin';
+// Must equal the npm package name: the browser module loader keys the client
+// factory by it, and the bundle patch resolves the package by the same name.
+export const PLUGIN_PACKAGE_NAME = '@sail-fang/dsh-margin';
 export const LOCALE_NS = 'dshSide';
 export const API_PATH = '/api/dsh-side';
 

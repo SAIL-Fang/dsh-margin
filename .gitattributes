@@ -1,0 +1,3 @@
+# client.js is generated: keep it LF in the repository and in the working tree
+# so rebuilds produce minimal, reviewable diffs.
+client.js text eol=lf

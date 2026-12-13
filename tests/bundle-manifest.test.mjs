@@ -7,16 +7,19 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
+const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 
 test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy DSH contract', () => {
-  const pkg = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.name, 'dsh-margin');
+  assert.equal(pkg.name, '@sail-fang/dsh-margin');
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.exports['.'], './index.js');
   assert.equal(pkg.exports['./client'], './client.js');
   assert.equal(pkg.exports['./locale/*.json'], './locale/*.json');
   assert.equal(pkg.exports['./icon'], './icon.svg');
   assert.equal(pkg.dsh?.bundle?.patch, './cordis.patch.yml');
+  // The patch row must resolve the same package name the loader is keyed by.
+  const patch = readFileSync(path.join(rootDir, 'cordis.patch.yml'), 'utf8');
+  assert.match(patch, /name:\s*"?@sail-fang\/dsh-margin"?/);
   assert.equal(pkg.dsh?.client?.platform, 'web');
   assert.ok(Array.isArray(pkg.dsh?.client?.inject) && pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'));
 
@@ -74,7 +77,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
 
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' });
   assert.ok(loadedModule, 'client.js must call window.__ModuleLoader__.load');
-  assert.equal(loadedModule.id, 'dsh-margin');
+  assert.equal(loadedModule.id, pkg.name);
 
   const fakeReact = {
     createElement: (...args) => ({ $$args: args }),
@@ -93,7 +96,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
     throw new Error(`Unexpected browser require("${id}")`);
   });
 
-  assert.equal(plugin.name, 'dsh-margin');
+  assert.equal(plugin.name, pkg.name);
   assert.ok(Array.isArray(plugin.inject));
 
   const registeredTabs = [];

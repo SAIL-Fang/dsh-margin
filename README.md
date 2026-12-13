@@ -55,7 +55,15 @@ English | [中文](README.zh.md)
 
 ## Install
 
-### Option 1: From GitHub (no build step required)
+### Option 1: From npm (recommended)
+
+```sh
+dsh plugin add @sail-fang/dsh-margin
+```
+
+Or in DSH Desktop / Web **Plugins → Add plugin**, enter `@sail-fang/dsh-margin`.
+
+### Option 2: From GitHub (`main`, no build step required)
 
 In DSH Desktop / Web **Plugins → Add plugin**, enter:
 
@@ -69,7 +77,7 @@ Or via CLI:
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### Option 2: Install a pinned Release tag (`v1.2.1`)
+### Option 3: Install a pinned Release tag (`v1.2.1`)
 
 ```sh
 dsh plugin add github:SAIL-Fang/dsh-margin#v1.2.1

@@ -710,7 +710,7 @@ export class SideClientController {
       try {
         return await this.ctx.sessions.using(
           sessionId,
-          { source: 'dshSide' },
+          { source: 'dshSide', facets: { conversation: true } },
           async (reference) => {
             const binding = await reference.ready;
             return tryDraftInit(binding);

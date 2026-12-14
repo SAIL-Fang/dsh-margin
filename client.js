@@ -5795,7 +5795,7 @@ window.__ModuleLoader__.load({
           try {
             return await this.ctx.sessions.using(
               sessionId,
-              { source: 'dshSide' },
+              { source: 'dshSide', facets: { conversation: true } },
               async (reference) => {
                 const binding = await reference.ready;
                 return tryDraftInit(binding);
@@ -7589,6 +7589,8 @@ window.__ModuleLoader__.load({
     function useNoopSnapshot(selector) {
       return selector(null);
     }
+
+    const ignoreWorkspacePick = () => Promise.resolve();
     function extractFinalizedSideReplyText(chatSnapshot, messageId, fallbackDividerSeq = -1) {
       if (!chatSnapshot || !chatSnapshot.nodes || !messageId) return '';
       let dividerSeq = typeof fallbackDividerSeq === 'number' && Number.isFinite(fallbackDividerSeq)
@@ -7638,7 +7640,12 @@ window.__ModuleLoader__.load({
         const settling = shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true;
         const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true);
         const phase = settling ? 'settling' : hero ? 'hero' : 'active';
-        return renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero }, {
+        return renderFactorySlot('conversation.content', {
+          variant: 'embedded',
+          phase,
+          hero,
+          onWorkspaceSelected: ignoreWorkspacePick,
+        }, {
           slots: { views: FixedChatConversationView },
         });
       }
@@ -7705,7 +7712,10 @@ window.__ModuleLoader__.load({
         const scopedCss = hideInherited && sideSessionId
           ? historyState.inheritedTurns
             .map((t) => `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`)
-            .concat([`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`])
+            .concat([
+              `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
+              `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
+            ])
             .join('\n')
           : '';
 
@@ -9996,7 +10006,11 @@ window.__ModuleLoader__.load({
               const parsed = parseSideChatAddress(resourceAddress);
               if (!parsed) throw new Error(`dsh-side: invalid side chat resource "${resourceAddress}"`);
               if (signal?.aborted) return;
-              const reference = ctx.sessions.retain(parsed.sideSessionId, { source: 'dshSide', signal });
+              const reference = ctx.sessions.retain(parsed.sideSessionId, {
+                source: 'dshSide',
+                facets: { conversation: true },
+                signal,
+              });
               try {
                 yield { ok: true, value: { parsed, reference } };
                 await waitForAbort(signal);

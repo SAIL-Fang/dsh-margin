@@ -49,7 +49,7 @@ test('DSH bundle manifest, locales, icon, and single-image detail docs satisfy D
   }
 });
 
-test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/resources, and disposes cleanly', () => {
+test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/resources, and disposes cleanly', async () => {
   const clientCode = readFileSync(path.join(rootDir, 'client.js'), 'utf8');
   assert.doesNotMatch(clientCode, /@deepseek-ai\/dsh-client-ui-primitives/);
 
@@ -105,6 +105,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   const registeredDocumentPreviews = [];
   const registeredShortcuts = [];
   const registeredCommands = [];
+  const retainCalls = [];
   const disposers = [];
 
   const mockCtx = {
@@ -173,7 +174,10 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
     },
     sessions: {
       list: { getSnapshot: () => ({ byId: {}, ids: [] }) },
-      retain: () => ({ release: () => {}, ready: Promise.resolve({}) }),
+      retain: (id, opts) => {
+        retainCalls.push({ id, opts });
+        return { release: () => {}, ready: Promise.resolve({}) };
+      },
       binding: () => undefined,
     },
     sidebarRight: {
@@ -231,6 +235,19 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   assert.equal(registeredCommands.length, 1);
   assert.equal(registeredCommands[0].name, 'side');
   assert.equal(registeredTabs[0].title(''), 'Side chat');
+
+  // Verify side-chat resource provider requests the `conversation` facet required by DSH 0.3.0+
+  const ac = new AbortController();
+  const iter = registeredResources[0].open('dsh-resource://dsh-side-chat/session/side-test-1?parent=main-1', {
+    signal: ac.signal,
+  });
+  const firstYield = await iter.next();
+  assert.equal(firstYield.value?.ok, true);
+  assert.equal(retainCalls.length, 1);
+  assert.equal(retainCalls[0].id, 'side-test-1');
+  assert.equal(retainCalls[0].opts?.facets?.conversation, true);
+  ac.abort();
+  await iter.next();
 
   // Clean teardown
   for (const dispose of disposers) dispose();

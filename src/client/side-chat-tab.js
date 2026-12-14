@@ -12,6 +12,8 @@ function useNoopSnapshot(selector) {
   return selector(null);
 }
 
+const ignoreWorkspacePick = () => Promise.resolve();
+
 export function extractFinalizedSideReplyText(chatSnapshot, messageId, fallbackDividerSeq = -1) {
   if (!chatSnapshot || !chatSnapshot.nodes || !messageId) return '';
   let dividerSeq = typeof fallbackDividerSeq === 'number' && Number.isFinite(fallbackDividerSeq)
@@ -62,7 +64,12 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
     const settling = shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true;
     const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true);
     const phase = settling ? 'settling' : hero ? 'hero' : 'active';
-    return renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero }, {
+    return renderFactorySlot('conversation.content', {
+      variant: 'embedded',
+      phase,
+      hero,
+      onWorkspaceSelected: ignoreWorkspacePick,
+    }, {
       slots: { views: FixedChatConversationView },
     });
   }
@@ -129,7 +136,10 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
     const scopedCss = hideInherited && sideSessionId
       ? historyState.inheritedTurns
         .map((t) => `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`)
-        .concat([`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`])
+        .concat([
+          `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
+          `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
+        ])
         .join('\n')
       : '';
 

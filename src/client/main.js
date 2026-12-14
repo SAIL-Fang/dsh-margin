@@ -222,7 +222,11 @@ export function createClientPlugin(React, ReactDOM = null) {
           const parsed = parseSideChatAddress(resourceAddress);
           if (!parsed) throw new Error(`dsh-side: invalid side chat resource "${resourceAddress}"`);
           if (signal?.aborted) return;
-          const reference = ctx.sessions.retain(parsed.sideSessionId, { source: 'dshSide', signal });
+          const reference = ctx.sessions.retain(parsed.sideSessionId, {
+            source: 'dshSide',
+            facets: { conversation: true },
+            signal,
+          });
           try {
             yield { ok: true, value: { parsed, reference } };
             await waitForAbort(signal);

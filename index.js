@@ -6,6 +6,10 @@ import {
   rewindSessionInPlace,
   stripRewindMarkersFromLlmOptions,
 } from './src/host/rewind.js';
+import {
+  registerSideChatSystemPrompt,
+  sanitizeSideChatSession,
+} from './src/host/sidechat-policy.js';
 
 export const name = 'dsh-margin';
 
@@ -56,6 +60,7 @@ export function apply(ctx, config = {}) {
       const removed = await store.removeSideChat(sideSessionId);
       return { ...removed, promoted: true };
     },
+    sanitizeSideChat: (sideSessionId) => sanitizeSideChatSession(ctx, sideSessionId),
   };
 
   if (typeof ctx.on === 'function') {
@@ -76,6 +81,9 @@ export function apply(ctx, config = {}) {
     ctx.inject(['tools'], (scope) => {
       scope.effect(() => registerSideNotesTool(scope, store), 'dsh-side: agent tool');
     });
+    ctx.inject(['systemPrompt'], (scope) => {
+      scope.effect(() => registerSideChatSystemPrompt(scope, store), 'dsh-side: sidechat policy prompt');
+    });
     ctx.inject(['workspaceRegistry'], (scope) => {
       // Ephemeral scratchpad policy: archive & discard leftover side chats from prior runs on boot.
       void purgeEphemeralSideChatsOnBoot(scope, store).catch(() => {});
@@ -86,6 +94,9 @@ export function apply(ctx, config = {}) {
     }
     if (ctx.tools) {
       ctx.effect?.(() => registerSideNotesTool(ctx, store), 'dsh-side: agent tool');
+    }
+    if (ctx.systemPrompt) {
+      ctx.effect?.(() => registerSideChatSystemPrompt(ctx, store), 'dsh-side: sidechat policy prompt');
     }
     if (ctx.workspaceRegistry) {
       void purgeEphemeralSideChatsOnBoot(ctx, store).catch(() => {});

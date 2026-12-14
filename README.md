@@ -27,9 +27,10 @@ English | [中文](README.zh.md)
 ## Features
 
 1. **Codex-style Sidebar Forked Chat**
-   - Fork the active conversation into the right sidebar with full inherited parent context (`session.fork` + durable lineage metadata).
-   - Clean empty canvas by default (inherited parent turns are hidden visually while remaining 100% present in the model's context; toggleable anytime via **Show context**).
-   - Ephemeral scratchpad lifecycle: closing a side-chat tab or restarting Desktop automatically archives and cleans up disposable side chats so they never clutter the left workspace sidebar. Click **Open in main** to promote a side chat into a permanent session.
+   - Fork the active conversation into the right sidebar with full inherited parent context (`session.fork` with native `origin: 'side'` on DSH `0.3.0+`, automatically falling back on earlier DSH builds).
+   - Clean empty canvas by default (inherited turns stay hidden visually yet 100% present in model context; toggleable via **Show context**), automatically strips inherited queued input / Todo / Goal / Plan mode, and injects a read-only default system prompt so side questions never accidentally mutate workspace files.
+   - **Insert back into main & native polish**: one-click **Insert into main chat** button on every side reply (auto-exits sidebar fullscreen), customizable `Cmd+Option+S` (`Ctrl+Alt+S`) shortcut, `/side` slash command, and live tab status indicator (running spinner / waiting dot).
+   - Ephemeral scratchpad lifecycle: closing a side-chat tab or restarting Desktop automatically archives and cleans up disposable side chats.
 
 2. **Inline Text Selection Annotations**
    - Select any text in chat to open a floating action bar (**Add to chat** | **Ask in side chat**).
@@ -77,10 +78,10 @@ Or via CLI:
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### Option 3: Install a pinned Release tag (`v1.2.1`)
+### Option 3: Install a pinned Release tag (`v1.3.0`)
 
 ```sh
-dsh plugin add github:SAIL-Fang/dsh-margin#v1.2.1
+dsh plugin add github:SAIL-Fang/dsh-margin#v1.3.0
 ```
 
 Restart DeepSeek Harness after installing so Host endpoints (`/api/dsh-side`, `dsh_side_notes`, `llm/stream` filter) activate.

@@ -8,6 +8,42 @@ import { resolveActiveLocaleCode } from './api-client.js';
 
 export const EMBEDDED_CONVERSATION_SLOT = 'dsh-side.chat.conversation';
 
+function useNoopSnapshot(selector) {
+  return selector(null);
+}
+
+export function extractFinalizedSideReplyText(chatSnapshot, messageId, fallbackDividerSeq = -1) {
+  if (!chatSnapshot || !chatSnapshot.nodes || !messageId) return '';
+  let dividerSeq = typeof fallbackDividerSeq === 'number' && Number.isFinite(fallbackDividerSeq)
+    ? fallbackDividerSeq
+    : -1;
+  let closing = null;
+  const values = typeof chatSnapshot.nodes.values === 'function'
+    ? chatSnapshot.nodes.values()
+    : Object.values(chatSnapshot.nodes);
+  for (const node of values) {
+    if (!node) continue;
+    if (node.kind === 'inherited-history' && typeof node.anchorSeq === 'number') {
+      dividerSeq = Math.max(dividerSeq, node.anchorSeq);
+      continue;
+    }
+    if (node.kind !== 'turn-tail') continue;
+    const candidate = node.data?.closing;
+    if (candidate?.finalNode?.messageId === messageId) {
+      closing = candidate;
+    }
+  }
+  if (!closing || typeof closing.finalNode?.seq !== 'number' || closing.finalNode.seq <= dividerSeq) {
+    return '';
+  }
+  const blocks = Array.isArray(closing.blocks) ? closing.blocks : [];
+  return blocks
+    .filter((block) => block && block.kind === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('')
+    .trim();
+}
+
 export function createSideChatComponents(React, { ctx, controller, translate }) {
   const h = React.createElement;
 
@@ -175,20 +211,9 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
       ctx.sidebarRight.openResource(addr, { kind: SIDE_CHAT_KIND, replaceTab: tab.id });
     };
 
-    const uiWorkspace = controller.uiWorkspace || (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null);
-    const handleOpenInMain = () => {
-      if (!targetSessionId) return;
-      void controller.promoteSideChat(targetSessionId);
-      try { ctx.sidebarRight?.closeTab?.(tab.id); } catch { /* ignore */ }
-      if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
-        uiWorkspace.openSession(targetSessionId);
-      }
-    };
-
     // After Desktop restart, Host purges old ephemeral side chats; auto-close stale restored tabs cleanly.
     React.useEffect(() => {
       if (!targetSessionId || !controller.globalHydrated) return;
-      if (controller.isPromotedSideChat(targetSessionId)) return;
       if (!controller.isKnownSideChat(targetSessionId)) {
         try { ctx.sidebarRight?.closeTab?.(tab.id); } catch { /* ignore */ }
       }
@@ -256,15 +281,7 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
           title: translate('sideChat.newForkTooltip'),
           disabled: forking || !parentSessionId,
           onClick: () => { void handleNewFork(false); },
-        }, forking ? '…' : `+ ${translate('sideChat.newFork')}`),
-        uiWorkspace
-          ? h('button', {
-            type: 'button',
-            className: 'dsh-side-mini-btn',
-            title: translate('sideChat.openInMainTooltip'),
-            onClick: handleOpenInMain,
-          }, translate('sideChat.openInMain'))
-          : null)),
+        }, forking ? '…' : `+ ${translate('sideChat.newFork')}`))),
     error ? h('div', { className: 'dsh-side-error', role: 'alert', style: { padding: '4px 12px' } }, error) : null,
     h('div', { className: 'dsh-side-chat-body' },
       h(SideChatResourceBody, {
@@ -279,5 +296,162 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
       })));
   }
 
-  return { SideChatTab, EmbeddedConversationPanel };
+  function SideChatTabTitle({ useTabInfo, useSessions, useSessionStatus }) {
+    const { tab } = useTabInfo();
+    const parsed = parseSideChatAddress(tab?.contentId);
+    const targetId = parsed?.sideSessionId || null;
+    const [tick, setTick] = React.useState(0);
+
+    React.useEffect(() => {
+      const unsub = controller.subscribe(() => setTick((v) => v + 1));
+      const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+        ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+        : () => {};
+      return () => {
+        unsub();
+        unsubLocale();
+      };
+    }, []);
+
+    void tick;
+
+    const sessionsHook = typeof useSessions === 'function' ? useSessions : useNoopSnapshot;
+    const statusHook = typeof useSessionStatus === 'function' ? useSessionStatus : useNoopSnapshot;
+
+    const summary = sessionsHook((state) => (targetId && state?.byId ? state.byId[targetId] : null));
+    const status = statusHook((statuses) => (targetId && typeof statuses?.get === 'function' ? statuses.get(targetId) : null));
+
+    const running = status?.running === true || summary?.running === true;
+    const waiting = status?.pendingInteraction !== undefined && status?.pendingInteraction !== null;
+    const failed = status?.completionFailed === true;
+    const stateKind = waiting ? 'warn' : running ? 'ongoing' : failed ? 'error' : 'idle';
+
+    const bundleTitle = targetId ? controller.getBundle(targetId)?.forkInfo?.title : '';
+    const displayTitle = bundleTitle || summary?.displayTitle || summary?.title || translate('sideChat.tabTitle');
+
+    let indicatorEl;
+    if (stateKind === 'ongoing') {
+      indicatorEl = h('span', { className: 'dsh-side-tab-spinner', 'aria-hidden': 'true' });
+    } else if (stateKind === 'warn' || stateKind === 'error') {
+      indicatorEl = h('span', {
+        className: `dsh-side-tab-dot dsh-side-tab-dot--${stateKind}`,
+        'aria-hidden': 'true',
+      });
+    } else {
+      indicatorEl = h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.45,
+        className: 'dsh-side-tab-glyph',
+        'aria-hidden': 'true',
+      },
+      h('rect', { x: 1.75, y: 2.25, width: 12.5, height: 11.5, rx: 2.2 }),
+      h('line', { x1: 9.5, y1: 2.25, x2: 9.5, y2: 13.75 }));
+    }
+
+    return h('span', { className: 'dsh-side-tab-title', 'data-side-state': stateKind },
+      h('span', { className: 'dsh-side-tab-indicator' }, indicatorEl),
+      h('span', { className: 'dsh-side-tab-title-text' }, displayTitle));
+  }
+
+  function SideChatInsertToMainAction({ sessionId, messageId, useSessions, useWorkspaces, useChat }) {
+    const [tick, setTick] = React.useState(0);
+    const [inserted, setInserted] = React.useState(false);
+    const timerRef = React.useRef(null);
+
+    React.useEffect(() => {
+      const unsub = controller.subscribe(() => setTick((v) => v + 1));
+      const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+        ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+        : () => {};
+      return () => {
+        unsub();
+        unsubLocale();
+        if (timerRef.current) clearTimeout(timerRef.current);
+      };
+    }, []);
+
+    void tick;
+
+    const sessionsHook = typeof useSessions === 'function' ? useSessions : useNoopSnapshot;
+    const workspacesHook = typeof useWorkspaces === 'function' ? useWorkspaces : useNoopSnapshot;
+    const chatHook = typeof useChat === 'function' ? useChat : useNoopSnapshot;
+
+    const parentId = sessionsHook((list) => {
+      const isKnown = controller.isKnownSideChat(sessionId);
+      const summary = list?.byId?.[sessionId];
+      if (!isKnown && summary?.origin !== 'side') return null;
+      const pid = controller.resolveParentSessionId(sessionId)
+        || (summary?.origin === 'side' ? summary.parentId : null);
+      if (!pid) return null;
+      if (list?.byId && !list.byId[pid]) return null;
+      return pid;
+    });
+
+    const eligible = workspacesHook((ws) => {
+      if (!parentId) return false;
+      const archived = ws?.archivedSessionIds;
+      return !Array.isArray(archived) || !archived.includes(parentId);
+    });
+
+    const forkAtSeq = sessionId ? controller.getBundle(sessionId)?.forkInfo?.forkAtSeq : null;
+    const fallbackDivider = typeof forkAtSeq === 'number' && Number.isFinite(forkAtSeq) ? forkAtSeq : -1;
+    const replyText = chatHook((snapshot) => (
+      eligible ? extractFinalizedSideReplyText(snapshot, messageId, fallbackDivider) : ''
+    ));
+
+    const handleClick = React.useCallback(async () => {
+      if (!replyText) return;
+      const ok = await controller.insertSideReplyIntoMain(sessionId, replyText);
+      if (!ok) return;
+      setInserted(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setInserted(false);
+      }, 1500);
+    }, [sessionId, replyText]);
+
+    if (!eligible || !replyText) return null;
+
+    const label = inserted ? translate('sideChat.insertedToMain') : translate('sideChat.insertToMain');
+    return h('button', {
+      type: 'button',
+      className: `dsh-side-assistant-insert-btn${inserted ? ' dsh-side-assistant-insert-btn--done' : ''}`,
+      'data-dsh-side-ui': 'insert-to-main',
+      title: label,
+      'aria-label': label,
+      onClick: () => { void handleClick(); },
+    },
+    inserted
+      ? h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      }, h('path', { d: 'M3.5 8.5L6.5 11.5L12.5 4.8' }))
+      : h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M6.5 4.5L3 8l3.5 3.5' }),
+      h('path', { d: 'M3.2 8H10a3 3 0 0 1 3 3v1' })));
+  }
+
+  return { SideChatTab, EmbeddedConversationPanel, SideChatTabTitle, SideChatInsertToMainAction };
 }

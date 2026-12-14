@@ -17,6 +17,7 @@ export function createHttpApiHandler(store, options = {}) {
   const inspectRewind = typeof options.inspectRewind === 'function' ? options.inspectRewind : null;
   const discardSideChat = typeof options.discardSideChat === 'function' ? options.discardSideChat : null;
   const promoteSideChat = typeof options.promoteSideChat === 'function' ? options.promoteSideChat : null;
+  const sanitizeSideChat = typeof options.sanitizeSideChat === 'function' ? options.sanitizeSideChat : null;
   return async function handleSideRequest(request) {
     try {
       const url = new URL(request.url, 'http://localhost');
@@ -61,6 +62,13 @@ export function createHttpApiHandler(store, options = {}) {
           break;
         case 'sidechat.link':
           data = await store.linkSideChat(payload);
+          if (sanitizeSideChat && data?.sideSessionId) {
+            try {
+              await sanitizeSideChat(data.sideSessionId);
+            } catch {
+              // Best-effort sanitization; never fail sidechat.link.
+            }
+          }
           break;
         case 'sidechat.unlink':
           data = await store.unlinkSideChat(payload.sideSessionId);

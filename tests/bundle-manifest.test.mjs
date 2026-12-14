@@ -103,6 +103,8 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   const registeredSlots = [];
   const registeredResources = [];
   const registeredDocumentPreviews = [];
+  const registeredShortcuts = [];
+  const registeredCommands = [];
   const disposers = [];
 
   const mockCtx = {
@@ -134,6 +136,28 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
           documentPreviews: {
             register(def) {
               registeredDocumentPreviews.push(def);
+              return () => {};
+            },
+          },
+          effect: mockCtx.effect,
+        });
+      }
+      if (deps.includes('shortcuts')) {
+        cb({
+          shortcuts: {
+            register(def) {
+              registeredShortcuts.push(def);
+              return () => {};
+            },
+          },
+          effect: mockCtx.effect,
+        });
+      }
+      if (deps.includes('commandUi')) {
+        cb({
+          commandUi: {
+            register(def) {
+              registeredCommands.push(def);
               return () => {};
             },
           },
@@ -189,7 +213,7 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   assert.equal(registeredResources.length, 1);
   assert.equal(registeredResources[0].protocol, 'dsh-side-chat');
   assert.equal(registeredDocumentPreviews.length, 0);
-  assert.equal(registeredSlots.length, 11);
+  assert.equal(registeredSlots.length, 13);
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.node' && s.meta.key === 'user' && s.meta.priority === -10));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.user.text.node' && s.meta.key === 'dshSideNotes'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.text-interaction' && s.meta.key === 'quote' && s.meta.priority === -10));
@@ -199,7 +223,13 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   assert.ok(registeredSlots.some((s) => s.meta.name === 'shell.overlay'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.session.header.utilities'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-margin/chat'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab.title' && s.meta.key === 'dsh-margin/chat'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.pane.tab' && s.meta.key === 'dsh-margin/annotations'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.assistant-actions' && s.meta.id === 'dsh-margin-insert-to-main'));
+  assert.equal(registeredShortcuts.length, 1);
+  assert.equal(registeredShortcuts[0].id, 'dsh-margin.sidechat.open');
+  assert.equal(registeredCommands.length, 1);
+  assert.equal(registeredCommands[0].name, 'side');
   assert.equal(registeredTabs[0].title(''), 'Side chat');
 
   // Clean teardown

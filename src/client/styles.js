@@ -1838,4 +1838,91 @@ export const DSH_SIDE_STYLES = `
   margin: 2px 0 4px;
   word-break: break-all;
 }
+
+/* Side chat live tab title & status indicator */
+@keyframes dsh-side-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes dsh-side-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.86); }
+}
+
+.dsh-side-tab-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dsh-side-tab-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.dsh-side-tab-glyph {
+  opacity: 0.8;
+}
+
+.dsh-side-tab-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 24%, transparent);
+  border-top-color: var(--dsw-alias-state-business-primary, #3b82f6);
+  animation: dsh-side-spin 0.8s linear infinite;
+}
+
+.dsh-side-tab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dsh-side-tab-dot--warn {
+  background: var(--dsw-alias-state-warn-primary, #f59e0b);
+  animation: dsh-side-pulse 1.4s ease-in-out infinite;
+}
+
+.dsh-side-tab-dot--error {
+  background: var(--dsw-alias-state-error-primary, #ef4444);
+}
+
+.dsh-side-tab-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Side chat assistant action: insert reply into main conversation */
+.dsh-side-assistant-insert-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dsh-side-assistant-insert-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.14));
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+.dsh-side-assistant-insert-btn--done {
+  color: var(--dsw-alias-state-success-primary, #16a34a);
+}
 `;

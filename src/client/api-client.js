@@ -125,8 +125,8 @@ export class SideClientController {
     this.forkInFlight = new Map();
     this.inputActionsBySession = new Map();
     this.knownSideChatIds = readAllSideChatIds();
-    this.promotedSideChatIds = new Set();
     this.discardedSideChatIds = new Set();
+    this.supportsNativeSideOrigin = true;
     this.attachVisualImages = readAttachVisualImagesPref();
     this.visualBaseSnapshots = new Map();
     this.visualThumbsByAnnotationId = new Map();
@@ -140,7 +140,7 @@ export class SideClientController {
   _rememberSideChatIds(ids) {
     let changed = false;
     for (const id of ids || []) {
-      if (typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id) && !this.knownSideChatIds.has(id)) {
+      if (typeof id === 'string' && id && !this.discardedSideChatIds.has(id) && !this.knownSideChatIds.has(id)) {
         this.knownSideChatIds.add(id);
         changed = true;
       }
@@ -166,33 +166,68 @@ export class SideClientController {
   }
 
   getAllSideChatIds() {
-    return [...this.knownSideChatIds].filter((id) => !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id));
+    return [...this.knownSideChatIds].filter((id) => !this.discardedSideChatIds.has(id));
   }
 
   isKnownSideChat(sideSessionId) {
     return Boolean(sideSessionId) && this.knownSideChatIds.has(sideSessionId) && !this.discardedSideChatIds.has(sideSessionId);
   }
 
-  isPromotedSideChat(sideSessionId) {
-    return Boolean(sideSessionId) && this.promotedSideChatIds.has(sideSessionId);
+  resolveParentSessionId(sideSessionId) {
+    if (!sideSessionId) return null;
+    const bundleParent = this.getBundle(sideSessionId)?.forkInfo?.parentSessionId;
+    if (bundleParent) return bundleParent;
+    try {
+      const summary = this.ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
+      if (summary?.origin === 'side' && summary.parentId) return summary.parentId;
+    } catch { /* ignore */ }
+    return null;
   }
 
-  async promoteSideChat(sideSessionId) {
-    if (!sideSessionId) return;
-    this.promotedSideChatIds.add(sideSessionId);
-    this._forgetSideChatId(sideSessionId);
-    this._notify();
-    try {
-      await this._post({ action: 'sidechat.promote', sideSessionId });
-    } catch {
+  async insertSideReplyIntoMain(sideSessionId, text) {
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!sideSessionId || !trimmed) return false;
+    const parentId = this.resolveParentSessionId(sideSessionId);
+    if (!parentId) return false;
+    const listSnap = this.ctx.sessions?.list?.getSnapshot?.();
+    if (listSnap?.byId && !listSnap.byId[parentId]) return false;
+    const archived = this.ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds;
+    if (Array.isArray(archived) && archived.includes(parentId)) return false;
+
+    const mounted = this.ctx.sidebarRight?.mounted?.getSnapshot?.();
+    const uiWorkspace = this.uiWorkspace || (typeof this.ctx.get === 'function' ? this.ctx.get('uiWorkspace') : null);
+    if ((mounted !== parentId || !this.ctx.sessions?.binding?.(parentId)) && typeof uiWorkspace?.openSession === 'function') {
+      uiWorkspace.openSession(parentId);
+    }
+
+    let inserted = false;
+    const binding = this.ctx.sessions?.binding?.(parentId);
+    const conv = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+    if (binding?.ctx && typeof conv?.input?.for === 'function') {
       try {
-        await this._post({ action: 'sidechat.unlink', sideSessionId });
+        const input = conv.input.for(binding.ctx);
+        if (typeof input?.insertQuote === 'function') {
+          inserted = Boolean(input.insertQuote(trimmed));
+        }
+      } catch {
+        inserted = false;
+      }
+    }
+    if (!inserted) {
+      inserted = await this.injectPromptIntoSession(parentId, formatBlockquote(trimmed));
+    }
+    if (inserted) {
+      try {
+        if (typeof this.ctx.sidebarRight?.isFullscreen === 'function' && this.ctx.sidebarRight.isFullscreen()) {
+          this.ctx.sidebarRight.exitFullscreen?.();
+        }
       } catch { /* ignore */ }
     }
+    return inserted;
   }
 
   async discardSideChat(sideSessionId) {
-    if (!sideSessionId || this.promotedSideChatIds.has(sideSessionId) || this.discardedSideChatIds.has(sideSessionId)) {
+    if (!sideSessionId || this.discardedSideChatIds.has(sideSessionId)) {
       return;
     }
     this.discardedSideChatIds.add(sideSessionId);
@@ -690,17 +725,42 @@ export class SideClientController {
 
   async forkAndOpenSideChat(mainSessionId, options = {}) {
     if (!mainSessionId) throw new Error('No active session to fork');
-    const inFlightKey = `${mainSessionId}:${options.forceNew ? 'new' : 'reuse'}`;
+    // Native origin:'side' forbids nesting a side chat inside another side chat; resolve its main source automatically.
+    const resolvedMainId = this.resolveParentSessionId(mainSessionId) || mainSessionId;
+    const inFlightKey = `${resolvedMainId}:${options.forceNew ? 'new' : 'reuse'}`;
     if (this.forkInFlight.has(inFlightKey)) {
       return this.forkInFlight.get(inFlightKey);
     }
 
-    const work = this._doForkAndOpenSideChat(mainSessionId, options);
+    const work = this._doForkAndOpenSideChat(resolvedMainId, options);
     this.forkInFlight.set(inFlightKey, work);
     try {
       return await work;
     } finally {
       this.forkInFlight.delete(inFlightKey);
+    }
+  }
+
+  async _forkSideSession(baseOpts) {
+    if (!this.supportsNativeSideOrigin) {
+      return this.ctx.sessions.fork(baseOpts);
+    }
+    try {
+      return await this.ctx.sessions.fork({ ...baseOpts, origin: 'side' });
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      const isUnavailable = msg.includes('fork-unavailable') || msg.includes('no completed turn');
+      if (isUnavailable) {
+        throw err;
+      }
+      const isSourceRefused = msg.includes('cannot be the source of a side conversation');
+      if (isSourceRefused) {
+        // Fall back to an ordinary fork (still hidden by CSS) if the user forks from a subagent session.
+        return this.ctx.sessions.fork(baseOpts);
+      }
+      // Older DSH releases (<0.3.0) may reject unknown `origin` field; cache fallback and retry cleanly.
+      this.supportsNativeSideOrigin = false;
+      return this.ctx.sessions.fork(baseOpts);
     }
   }
 
@@ -728,7 +788,7 @@ export class SideClientController {
 
     if (strategy.mode !== 'fresh-blank') {
       try {
-        sideSessionId = await this.ctx.sessions.fork({
+        sideSessionId = await this._forkSideSession({
           sessionId: mainSessionId,
           ...(strategy.atSeq === undefined ? {} : { atSeq: strategy.atSeq }),
           increaseTitle: false,
@@ -740,7 +800,7 @@ export class SideClientController {
         const msg = String(forkError?.message || forkError || '');
         const isForkUnavailable = msg.includes('fork-unavailable') || msg.includes('no completed turn');
         if (isForkUnavailable && strategy.atSeq === undefined && strategy.summary.lastDurableSeq >= 0) {
-          sideSessionId = await this.ctx.sessions.fork({
+          sideSessionId = await this._forkSideSession({
             sessionId: mainSessionId,
             atSeq: strategy.summary.lastDurableSeq,
             increaseTitle: false,
@@ -760,7 +820,7 @@ export class SideClientController {
       }
     } else {
       try {
-        sideSessionId = await this.ctx.sessions.fork({
+        sideSessionId = await this._forkSideSession({
           sessionId: mainSessionId,
           increaseTitle: false,
         });

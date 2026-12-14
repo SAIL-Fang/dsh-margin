@@ -121,6 +121,11 @@ export class SideStore {
     await this._writeChain;
   }
 
+  isKnownSideChatSync(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return false;
+    return Boolean(this.state.sideChats && Object.prototype.hasOwnProperty.call(this.state.sideChats, sessionId));
+  }
+
   async getSessionBundle(sessionId, options = {}) {
     await this.ensureLoaded();
     const sid = sanitizeString(sessionId, 200);

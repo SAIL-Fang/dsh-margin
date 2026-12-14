@@ -1051,8 +1051,11 @@ window.__ModuleLoader__.load({
         'sideChat.forkedFrom': '分支自',
         'sideChat.newFork': '新分支',
         'sideChat.newForkTooltip': '从主对话最新上下文再 Fork 一个侧边对话',
-        'sideChat.openInMain': '主屏打开',
-        'sideChat.openInMainTooltip': '在主对话区域打开此侧边分支',
+        'sideChat.insertToMain': '引用到主对话',
+        'sideChat.insertedToMain': '已引用到主对话',
+        'sideChat.shortcutLabel': '打开侧边聊天',
+        'sideChat.commandDesc': '在右侧栏打开或 Fork 侧边聊天',
+        'sideChat.noActiveSession': '请先打开一个对话',
         'sideChat.openAnnotations': '注释',
         'sideChat.forking': '正在 Fork 主对话上下文…',
         'sideChat.loading': '正在加载分支会话…',
@@ -1184,8 +1187,11 @@ window.__ModuleLoader__.load({
         'sideChat.forkedFrom': 'Forked from',
         'sideChat.newFork': 'New fork',
         'sideChat.newForkTooltip': 'Fork a fresh side chat from the latest main conversation context',
-        'sideChat.openInMain': 'Open in main',
-        'sideChat.openInMainTooltip': 'Promote and open this forked thread in the main column',
+        'sideChat.insertToMain': 'Insert into main chat',
+        'sideChat.insertedToMain': 'Inserted into main chat',
+        'sideChat.shortcutLabel': 'Open side chat',
+        'sideChat.commandDesc': 'Open or fork a side chat in the right sidebar',
+        'sideChat.noActiveSession': 'Open a conversation first',
         'sideChat.openAnnotations': 'Notes',
         'sideChat.forking': 'Forking main conversation context…',
         'sideChat.loading': 'Loading side chat session…',
@@ -3071,6 +3077,93 @@ window.__ModuleLoader__.load({
       color: var(--dsw-alias-label-tertiary, inherit);
       margin: 2px 0 4px;
       word-break: break-all;
+    }
+
+    /* Side chat live tab title & status indicator */
+    @keyframes dsh-side-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes dsh-side-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.86); }
+    }
+
+    .dsh-side-tab-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .dsh-side-tab-indicator {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .dsh-side-tab-glyph {
+      opacity: 0.8;
+    }
+
+    .dsh-side-tab-spinner {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 1.75px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3b82f6) 24%, transparent);
+      border-top-color: var(--dsw-alias-state-business-primary, #3b82f6);
+      animation: dsh-side-spin 0.8s linear infinite;
+    }
+
+    .dsh-side-tab-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+    }
+
+    .dsh-side-tab-dot--warn {
+      background: var(--dsw-alias-state-warn-primary, #f59e0b);
+      animation: dsh-side-pulse 1.4s ease-in-out infinite;
+    }
+
+    .dsh-side-tab-dot--error {
+      background: var(--dsw-alias-state-error-primary, #ef4444);
+    }
+
+    .dsh-side-tab-title-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    /* Side chat assistant action: insert reply into main conversation */
+    .dsh-side-assistant-insert-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      cursor: pointer;
+      transition: background-color 120ms ease, color 120ms ease;
+    }
+
+    .dsh-side-assistant-insert-btn:hover {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.14));
+      color: var(--dsw-alias-label-primary, inherit);
+    }
+
+    .dsh-side-assistant-insert-btn--done {
+      color: var(--dsw-alias-state-success-primary, #16a34a);
     }
     `;
 
@@ -5117,8 +5210,8 @@ window.__ModuleLoader__.load({
         this.forkInFlight = new Map();
         this.inputActionsBySession = new Map();
         this.knownSideChatIds = readAllSideChatIds();
-        this.promotedSideChatIds = new Set();
         this.discardedSideChatIds = new Set();
+        this.supportsNativeSideOrigin = true;
         this.attachVisualImages = readAttachVisualImagesPref();
         this.visualBaseSnapshots = new Map();
         this.visualThumbsByAnnotationId = new Map();
@@ -5132,7 +5225,7 @@ window.__ModuleLoader__.load({
       _rememberSideChatIds(ids) {
         let changed = false;
         for (const id of ids || []) {
-          if (typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id) && !this.knownSideChatIds.has(id)) {
+          if (typeof id === 'string' && id && !this.discardedSideChatIds.has(id) && !this.knownSideChatIds.has(id)) {
             this.knownSideChatIds.add(id);
             changed = true;
           }
@@ -5158,33 +5251,68 @@ window.__ModuleLoader__.load({
       }
 
       getAllSideChatIds() {
-        return [...this.knownSideChatIds].filter((id) => !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id));
+        return [...this.knownSideChatIds].filter((id) => !this.discardedSideChatIds.has(id));
       }
 
       isKnownSideChat(sideSessionId) {
         return Boolean(sideSessionId) && this.knownSideChatIds.has(sideSessionId) && !this.discardedSideChatIds.has(sideSessionId);
       }
 
-      isPromotedSideChat(sideSessionId) {
-        return Boolean(sideSessionId) && this.promotedSideChatIds.has(sideSessionId);
+      resolveParentSessionId(sideSessionId) {
+        if (!sideSessionId) return null;
+        const bundleParent = this.getBundle(sideSessionId)?.forkInfo?.parentSessionId;
+        if (bundleParent) return bundleParent;
+        try {
+          const summary = this.ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
+          if (summary?.origin === 'side' && summary.parentId) return summary.parentId;
+        } catch { /* ignore */ }
+        return null;
       }
 
-      async promoteSideChat(sideSessionId) {
-        if (!sideSessionId) return;
-        this.promotedSideChatIds.add(sideSessionId);
-        this._forgetSideChatId(sideSessionId);
-        this._notify();
-        try {
-          await this._post({ action: 'sidechat.promote', sideSessionId });
-        } catch {
+      async insertSideReplyIntoMain(sideSessionId, text) {
+        const trimmed = typeof text === 'string' ? text.trim() : '';
+        if (!sideSessionId || !trimmed) return false;
+        const parentId = this.resolveParentSessionId(sideSessionId);
+        if (!parentId) return false;
+        const listSnap = this.ctx.sessions?.list?.getSnapshot?.();
+        if (listSnap?.byId && !listSnap.byId[parentId]) return false;
+        const archived = this.ctx.workspaces?.list?.getSnapshot?.()?.archivedSessionIds;
+        if (Array.isArray(archived) && archived.includes(parentId)) return false;
+
+        const mounted = this.ctx.sidebarRight?.mounted?.getSnapshot?.();
+        const uiWorkspace = this.uiWorkspace || (typeof this.ctx.get === 'function' ? this.ctx.get('uiWorkspace') : null);
+        if ((mounted !== parentId || !this.ctx.sessions?.binding?.(parentId)) && typeof uiWorkspace?.openSession === 'function') {
+          uiWorkspace.openSession(parentId);
+        }
+
+        let inserted = false;
+        const binding = this.ctx.sessions?.binding?.(parentId);
+        const conv = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+        if (binding?.ctx && typeof conv?.input?.for === 'function') {
           try {
-            await this._post({ action: 'sidechat.unlink', sideSessionId });
+            const input = conv.input.for(binding.ctx);
+            if (typeof input?.insertQuote === 'function') {
+              inserted = Boolean(input.insertQuote(trimmed));
+            }
+          } catch {
+            inserted = false;
+          }
+        }
+        if (!inserted) {
+          inserted = await this.injectPromptIntoSession(parentId, formatBlockquote(trimmed));
+        }
+        if (inserted) {
+          try {
+            if (typeof this.ctx.sidebarRight?.isFullscreen === 'function' && this.ctx.sidebarRight.isFullscreen()) {
+              this.ctx.sidebarRight.exitFullscreen?.();
+            }
           } catch { /* ignore */ }
         }
+        return inserted;
       }
 
       async discardSideChat(sideSessionId) {
-        if (!sideSessionId || this.promotedSideChatIds.has(sideSessionId) || this.discardedSideChatIds.has(sideSessionId)) {
+        if (!sideSessionId || this.discardedSideChatIds.has(sideSessionId)) {
           return;
         }
         this.discardedSideChatIds.add(sideSessionId);
@@ -5682,17 +5810,42 @@ window.__ModuleLoader__.load({
 
       async forkAndOpenSideChat(mainSessionId, options = {}) {
         if (!mainSessionId) throw new Error('No active session to fork');
-        const inFlightKey = `${mainSessionId}:${options.forceNew ? 'new' : 'reuse'}`;
+        // Native origin:'side' forbids nesting a side chat inside another side chat; resolve its main source automatically.
+        const resolvedMainId = this.resolveParentSessionId(mainSessionId) || mainSessionId;
+        const inFlightKey = `${resolvedMainId}:${options.forceNew ? 'new' : 'reuse'}`;
         if (this.forkInFlight.has(inFlightKey)) {
           return this.forkInFlight.get(inFlightKey);
         }
 
-        const work = this._doForkAndOpenSideChat(mainSessionId, options);
+        const work = this._doForkAndOpenSideChat(resolvedMainId, options);
         this.forkInFlight.set(inFlightKey, work);
         try {
           return await work;
         } finally {
           this.forkInFlight.delete(inFlightKey);
+        }
+      }
+
+      async _forkSideSession(baseOpts) {
+        if (!this.supportsNativeSideOrigin) {
+          return this.ctx.sessions.fork(baseOpts);
+        }
+        try {
+          return await this.ctx.sessions.fork({ ...baseOpts, origin: 'side' });
+        } catch (err) {
+          const msg = String(err?.message || err || '');
+          const isUnavailable = msg.includes('fork-unavailable') || msg.includes('no completed turn');
+          if (isUnavailable) {
+            throw err;
+          }
+          const isSourceRefused = msg.includes('cannot be the source of a side conversation');
+          if (isSourceRefused) {
+            // Fall back to an ordinary fork (still hidden by CSS) if the user forks from a subagent session.
+            return this.ctx.sessions.fork(baseOpts);
+          }
+          // Older DSH releases (<0.3.0) may reject unknown `origin` field; cache fallback and retry cleanly.
+          this.supportsNativeSideOrigin = false;
+          return this.ctx.sessions.fork(baseOpts);
         }
       }
 
@@ -5720,7 +5873,7 @@ window.__ModuleLoader__.load({
 
         if (strategy.mode !== 'fresh-blank') {
           try {
-            sideSessionId = await this.ctx.sessions.fork({
+            sideSessionId = await this._forkSideSession({
               sessionId: mainSessionId,
               ...(strategy.atSeq === undefined ? {} : { atSeq: strategy.atSeq }),
               increaseTitle: false,
@@ -5732,7 +5885,7 @@ window.__ModuleLoader__.load({
             const msg = String(forkError?.message || forkError || '');
             const isForkUnavailable = msg.includes('fork-unavailable') || msg.includes('no completed turn');
             if (isForkUnavailable && strategy.atSeq === undefined && strategy.summary.lastDurableSeq >= 0) {
-              sideSessionId = await this.ctx.sessions.fork({
+              sideSessionId = await this._forkSideSession({
                 sessionId: mainSessionId,
                 atSeq: strategy.summary.lastDurableSeq,
                 increaseTitle: false,
@@ -5752,7 +5905,7 @@ window.__ModuleLoader__.load({
           }
         } else {
           try {
-            sideSessionId = await this.ctx.sessions.fork({
+            sideSessionId = await this._forkSideSession({
               sessionId: mainSessionId,
               increaseTitle: false,
             });
@@ -6692,13 +6845,94 @@ window.__ModuleLoader__.load({
     }
 
     // ---- src/client/selection-overlay.js ----
+    function isInlineProseButton(buttonEl) {
+      if (!buttonEl || typeof buttonEl.closest !== 'function') return false;
+      if (buttonEl.closest('[data-dsh-side-ui], [data-text-interaction-surface], [data-text-interaction-exclude], [data-composer-seat], [data-sidebar-list-area], [data-changed-files], [data-presented-file], nav')) {
+        return false;
+      }
+      // DSH renders clickable inline-code file mentions as <code><button>...</button></code>.
+      if (buttonEl.parentElement?.tagName === 'CODE') {
+        return true;
+      }
+      // DSH renders Markdown file links (`[file.js](</abs/path>)`) as inline <button> inside prose blocks.
+      const inMessageProse = Boolean(
+        buttonEl.closest('[data-text-interaction-source], [data-message-bubble], [data-sidebar-chat]')
+        && buttonEl.closest('p, li, blockquote, td, th, dd, dt, h1, h2, h3, h4, h5, h6'),
+      );
+      return inMessageProse;
+    }
+
     function isExcludedElement(node) {
       const el = node && node.nodeType === 1 ? node : node?.parentElement;
       if (!el || typeof el.closest !== 'function') return true;
-      if (el.closest('[data-dsh-side-ui], [data-text-interaction-surface], input, textarea, [contenteditable="true"], button, select')) {
+      if (el.closest('[data-dsh-side-ui], [data-text-interaction-surface], [data-text-interaction-exclude], input, textarea, [contenteditable="true"], select')) {
+        return true;
+      }
+      const btn = el.closest('button');
+      if (btn && !isInlineProseButton(btn)) {
         return true;
       }
       return false;
+    }
+
+    function resolveElementFromBoundary(container, offset, isEnd) {
+      if (!container) return null;
+      if (container.nodeType === 1) {
+        const children = container.childNodes;
+        if (children && children.length > 0) {
+          const idx = isEnd ? offset - 1 : offset;
+          if (idx >= 0 && idx < children.length) {
+            const child = children[idx];
+            if (child) {
+              if (child.nodeType === 1 && typeof child.closest === 'function') return child;
+              if (child.parentElement) return child.parentElement;
+            }
+          }
+        }
+        return container;
+      }
+      return container.parentElement || null;
+    }
+
+    /**
+     * Triple-click (paragraph/line) selection on the last block of a message often places
+     * `range.endContainer` at offset 0 of the following sibling (e.g. a message action `<button>`
+     * or another turn container). Clamp the range back to the text source when only whitespace
+     * lies beyond the source end.
+     */
+    function normalizeSelectionRange(rawRange) {
+      if (!rawRange) return null;
+      const startEl = resolveElementFromBoundary(rawRange.startContainer, rawRange.startOffset, false);
+      const source = startEl?.closest?.('[data-text-interaction-source], [data-message-bubble], pre, article') || null;
+      if (source && typeof source.contains === 'function' && !source.contains(rawRange.endContainer)) {
+        try {
+          const tail = rawRange.cloneRange();
+          tail.setStart(source, source.childNodes.length);
+          if (tail.toString().trim() === '') {
+            const clamped = rawRange.cloneRange();
+            clamped.setEnd(source, source.childNodes.length);
+            if (!clamped.collapsed) return clamped;
+          }
+        } catch {
+          // Keep rawRange if browser range clamping fails.
+        }
+      }
+      return rawRange;
+    }
+    function isSelectionRangeExcluded(range) {
+      if (!range) return true;
+      const startEl = resolveElementFromBoundary(range.startContainer, range.startOffset, false);
+      if (isExcludedElement(startEl || range.startContainer)) {
+        return true;
+      }
+      // When endOffset === 0, the selection ends strictly BEFORE endContainer (nothing inside
+      // endContainer is selected — common on triple-click when Chromium anchors the end at the
+      // next element such as an action bar <button>). Never exclude based on an unselected endContainer.
+      if (range.endOffset === 0) {
+        return false;
+      }
+      const endEl = resolveElementFromBoundary(range.endContainer, range.endOffset, true);
+      return isExcludedElement(endEl || range.endContainer);
     }
 
     function extractSourceLabel(commonEl, sourceKind, localeLang) {
@@ -6760,8 +6994,8 @@ window.__ModuleLoader__.load({
       const text = sel.toString().replace(/\r\n/g, '\n').trim();
       if (!text) return null;
 
-      const range = sel.getRangeAt(0);
-      if (isExcludedElement(range.startContainer) || isExcludedElement(range.endContainer)) {
+      const range = normalizeSelectionRange(sel.getRangeAt(0));
+      if (isSelectionRangeExcluded(range)) {
         return null;
       }
 
@@ -6772,9 +7006,11 @@ window.__ModuleLoader__.load({
       const anchorRect = firstRect && (firstRect.width > 0 || firstRect.height > 0) ? firstRect : boundsRect;
       if (!anchorRect || (anchorRect.width === 0 && anchorRect.height === 0)) return null;
 
-      const commonEl = range.commonAncestorContainer.nodeType === 1
+      const startEl = resolveElementFromBoundary(range.startContainer, range.startOffset, false);
+      const rawCommonEl = range.commonAncestorContainer.nodeType === 1
         ? range.commonAncestorContainer
         : range.commonAncestorContainer.parentElement;
+      const commonEl = startEl || rawCommonEl;
 
       const sideChatRoot = commonEl?.closest('[data-dsh-side-session-id]');
       const sideSessionId = sideChatRoot?.getAttribute('data-dsh-side-session-id') || null;
@@ -7039,37 +7275,84 @@ window.__ModuleLoader__.load({
         }, [activeSessionId]);
 
         React.useEffect(() => {
+          let checkTimer = null;
+          let pointerActive = false;
+
           const handleSelectionTrigger = () => {
+            checkTimer = null;
             if (composerOpenRef.current) return;
             const captured = captureCurrentSelection();
             setSelection(captured);
             if (captured) setError('');
           };
 
-          const handlePointerUp = () => {
-            setTimeout(handleSelectionTrigger, 12);
+          const scheduleSelectionCheck = (delayMs = 16) => {
+            if (checkTimer !== null) clearTimeout(checkTimer);
+            checkTimer = setTimeout(handleSelectionTrigger, delayMs);
+          };
+
+          const handlePointerUp = (event) => {
+            pointerActive = false;
+            const target = event?.target instanceof Element ? event.target : null;
+            if (target?.closest('[data-dsh-side-ui]')) return;
+            scheduleSelectionCheck(16);
+          };
+
+          const handleMouseUp = (event) => {
+            pointerActive = false;
+            const target = event?.target instanceof Element ? event.target : null;
+            if (target?.closest('[data-dsh-side-ui]')) return;
+            // MouseEvent carries the real click count (detail 2 = double-click, 3 = triple-click line select).
+            if (event?.detail >= 2) {
+              scheduleSelectionCheck(24);
+            }
+          };
+
+          const handleDoubleClick = (event) => {
+            pointerActive = false;
+            const target = event?.target instanceof Element ? event.target : null;
+            if (target?.closest('[data-dsh-side-ui]')) return;
+            scheduleSelectionCheck(20);
+          };
+
+          const handleSelectionChange = () => {
+            if (pointerActive || composerOpenRef.current) return;
+            scheduleSelectionCheck(60);
           };
 
           const handleKeyUp = (event) => {
             if (event.key === 'Escape') {
+              if (checkTimer !== null) {
+                clearTimeout(checkTimer);
+                checkTimer = null;
+              }
               setComposerOpen(false);
               setSelection(null);
               setError('');
               return;
             }
             if (event.shiftKey || event.key === 'a' || event.key === 'A') {
-              setTimeout(handleSelectionTrigger, 12);
+              scheduleSelectionCheck(16);
             }
           };
 
           const handlePointerDown = (event) => {
             const target = event.target instanceof Element ? event.target : null;
             if (target?.closest('[data-dsh-side-ui]')) return;
+            pointerActive = true;
+            if (checkTimer !== null) {
+              clearTimeout(checkTimer);
+              checkTimer = null;
+            }
             if (composerOpenRef.current) {
               setComposerOpen(false);
               setError('');
             }
             setSelection(null);
+          };
+
+          const handlePointerCancel = () => {
+            pointerActive = false;
           };
 
           const handleViewportMove = () => {
@@ -7079,16 +7362,27 @@ window.__ModuleLoader__.load({
           };
 
           document.addEventListener('pointerup', handlePointerUp, true);
+          document.addEventListener('mouseup', handleMouseUp, true);
+          document.addEventListener('pointercancel', handlePointerCancel, true);
+          document.addEventListener('dblclick', handleDoubleClick, true);
+          document.addEventListener('selectionchange', handleSelectionChange);
           document.addEventListener('keyup', handleKeyUp, true);
           document.addEventListener('pointerdown', handlePointerDown, true);
           document.addEventListener('scroll', handleViewportMove, true);
           window.addEventListener('resize', handleViewportMove);
+          window.addEventListener('blur', handlePointerCancel);
           return () => {
+            if (checkTimer !== null) clearTimeout(checkTimer);
             document.removeEventListener('pointerup', handlePointerUp, true);
+            document.removeEventListener('mouseup', handleMouseUp, true);
+            document.removeEventListener('pointercancel', handlePointerCancel, true);
+            document.removeEventListener('dblclick', handleDoubleClick, true);
+            document.removeEventListener('selectionchange', handleSelectionChange);
             document.removeEventListener('keyup', handleKeyUp, true);
             document.removeEventListener('pointerdown', handlePointerDown, true);
             document.removeEventListener('scroll', handleViewportMove, true);
             window.removeEventListener('resize', handleViewportMove);
+            window.removeEventListener('blur', handlePointerCancel);
           };
         }, []);
 
@@ -7291,6 +7585,41 @@ window.__ModuleLoader__.load({
 
     // ---- src/client/side-chat-tab.js ----
     const EMBEDDED_CONVERSATION_SLOT = 'dsh-side.chat.conversation';
+
+    function useNoopSnapshot(selector) {
+      return selector(null);
+    }
+    function extractFinalizedSideReplyText(chatSnapshot, messageId, fallbackDividerSeq = -1) {
+      if (!chatSnapshot || !chatSnapshot.nodes || !messageId) return '';
+      let dividerSeq = typeof fallbackDividerSeq === 'number' && Number.isFinite(fallbackDividerSeq)
+        ? fallbackDividerSeq
+        : -1;
+      let closing = null;
+      const values = typeof chatSnapshot.nodes.values === 'function'
+        ? chatSnapshot.nodes.values()
+        : Object.values(chatSnapshot.nodes);
+      for (const node of values) {
+        if (!node) continue;
+        if (node.kind === 'inherited-history' && typeof node.anchorSeq === 'number') {
+          dividerSeq = Math.max(dividerSeq, node.anchorSeq);
+          continue;
+        }
+        if (node.kind !== 'turn-tail') continue;
+        const candidate = node.data?.closing;
+        if (candidate?.finalNode?.messageId === messageId) {
+          closing = candidate;
+        }
+      }
+      if (!closing || typeof closing.finalNode?.seq !== 'number' || closing.finalNode.seq <= dividerSeq) {
+        return '';
+      }
+      const blocks = Array.isArray(closing.blocks) ? closing.blocks : [];
+      return blocks
+        .filter((block) => block && block.kind === 'text' && typeof block.text === 'string')
+        .map((block) => block.text)
+        .join('')
+        .trim();
+    }
     function createSideChatComponents(React, { ctx, controller, translate }) {
       const h = React.createElement;
 
@@ -7458,20 +7787,9 @@ window.__ModuleLoader__.load({
           ctx.sidebarRight.openResource(addr, { kind: SIDE_CHAT_KIND, replaceTab: tab.id });
         };
 
-        const uiWorkspace = controller.uiWorkspace || (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null);
-        const handleOpenInMain = () => {
-          if (!targetSessionId) return;
-          void controller.promoteSideChat(targetSessionId);
-          try { ctx.sidebarRight?.closeTab?.(tab.id); } catch { /* ignore */ }
-          if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
-            uiWorkspace.openSession(targetSessionId);
-          }
-        };
-
         // After Desktop restart, Host purges old ephemeral side chats; auto-close stale restored tabs cleanly.
         React.useEffect(() => {
           if (!targetSessionId || !controller.globalHydrated) return;
-          if (controller.isPromotedSideChat(targetSessionId)) return;
           if (!controller.isKnownSideChat(targetSessionId)) {
             try { ctx.sidebarRight?.closeTab?.(tab.id); } catch { /* ignore */ }
           }
@@ -7539,15 +7857,7 @@ window.__ModuleLoader__.load({
               title: translate('sideChat.newForkTooltip'),
               disabled: forking || !parentSessionId,
               onClick: () => { void handleNewFork(false); },
-            }, forking ? '…' : `+ ${translate('sideChat.newFork')}`),
-            uiWorkspace
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-side-mini-btn',
-                title: translate('sideChat.openInMainTooltip'),
-                onClick: handleOpenInMain,
-              }, translate('sideChat.openInMain'))
-              : null)),
+            }, forking ? '…' : `+ ${translate('sideChat.newFork')}`))),
         error ? h('div', { className: 'dsh-side-error', role: 'alert', style: { padding: '4px 12px' } }, error) : null,
         h('div', { className: 'dsh-side-chat-body' },
           h(SideChatResourceBody, {
@@ -7562,7 +7872,164 @@ window.__ModuleLoader__.load({
           })));
       }
 
-      return { SideChatTab, EmbeddedConversationPanel };
+      function SideChatTabTitle({ useTabInfo, useSessions, useSessionStatus }) {
+        const { tab } = useTabInfo();
+        const parsed = parseSideChatAddress(tab?.contentId);
+        const targetId = parsed?.sideSessionId || null;
+        const [tick, setTick] = React.useState(0);
+
+        React.useEffect(() => {
+          const unsub = controller.subscribe(() => setTick((v) => v + 1));
+          const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+            ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          return () => {
+            unsub();
+            unsubLocale();
+          };
+        }, []);
+
+        void tick;
+
+        const sessionsHook = typeof useSessions === 'function' ? useSessions : useNoopSnapshot;
+        const statusHook = typeof useSessionStatus === 'function' ? useSessionStatus : useNoopSnapshot;
+
+        const summary = sessionsHook((state) => (targetId && state?.byId ? state.byId[targetId] : null));
+        const status = statusHook((statuses) => (targetId && typeof statuses?.get === 'function' ? statuses.get(targetId) : null));
+
+        const running = status?.running === true || summary?.running === true;
+        const waiting = status?.pendingInteraction !== undefined && status?.pendingInteraction !== null;
+        const failed = status?.completionFailed === true;
+        const stateKind = waiting ? 'warn' : running ? 'ongoing' : failed ? 'error' : 'idle';
+
+        const bundleTitle = targetId ? controller.getBundle(targetId)?.forkInfo?.title : '';
+        const displayTitle = bundleTitle || summary?.displayTitle || summary?.title || translate('sideChat.tabTitle');
+
+        let indicatorEl;
+        if (stateKind === 'ongoing') {
+          indicatorEl = h('span', { className: 'dsh-side-tab-spinner', 'aria-hidden': 'true' });
+        } else if (stateKind === 'warn' || stateKind === 'error') {
+          indicatorEl = h('span', {
+            className: `dsh-side-tab-dot dsh-side-tab-dot--${stateKind}`,
+            'aria-hidden': 'true',
+          });
+        } else {
+          indicatorEl = h('svg', {
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.45,
+            className: 'dsh-side-tab-glyph',
+            'aria-hidden': 'true',
+          },
+          h('rect', { x: 1.75, y: 2.25, width: 12.5, height: 11.5, rx: 2.2 }),
+          h('line', { x1: 9.5, y1: 2.25, x2: 9.5, y2: 13.75 }));
+        }
+
+        return h('span', { className: 'dsh-side-tab-title', 'data-side-state': stateKind },
+          h('span', { className: 'dsh-side-tab-indicator' }, indicatorEl),
+          h('span', { className: 'dsh-side-tab-title-text' }, displayTitle));
+      }
+
+      function SideChatInsertToMainAction({ sessionId, messageId, useSessions, useWorkspaces, useChat }) {
+        const [tick, setTick] = React.useState(0);
+        const [inserted, setInserted] = React.useState(false);
+        const timerRef = React.useRef(null);
+
+        React.useEffect(() => {
+          const unsub = controller.subscribe(() => setTick((v) => v + 1));
+          const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+            ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          return () => {
+            unsub();
+            unsubLocale();
+            if (timerRef.current) clearTimeout(timerRef.current);
+          };
+        }, []);
+
+        void tick;
+
+        const sessionsHook = typeof useSessions === 'function' ? useSessions : useNoopSnapshot;
+        const workspacesHook = typeof useWorkspaces === 'function' ? useWorkspaces : useNoopSnapshot;
+        const chatHook = typeof useChat === 'function' ? useChat : useNoopSnapshot;
+
+        const parentId = sessionsHook((list) => {
+          const isKnown = controller.isKnownSideChat(sessionId);
+          const summary = list?.byId?.[sessionId];
+          if (!isKnown && summary?.origin !== 'side') return null;
+          const pid = controller.resolveParentSessionId(sessionId)
+            || (summary?.origin === 'side' ? summary.parentId : null);
+          if (!pid) return null;
+          if (list?.byId && !list.byId[pid]) return null;
+          return pid;
+        });
+
+        const eligible = workspacesHook((ws) => {
+          if (!parentId) return false;
+          const archived = ws?.archivedSessionIds;
+          return !Array.isArray(archived) || !archived.includes(parentId);
+        });
+
+        const forkAtSeq = sessionId ? controller.getBundle(sessionId)?.forkInfo?.forkAtSeq : null;
+        const fallbackDivider = typeof forkAtSeq === 'number' && Number.isFinite(forkAtSeq) ? forkAtSeq : -1;
+        const replyText = chatHook((snapshot) => (
+          eligible ? extractFinalizedSideReplyText(snapshot, messageId, fallbackDivider) : ''
+        ));
+
+        const handleClick = React.useCallback(async () => {
+          if (!replyText) return;
+          const ok = await controller.insertSideReplyIntoMain(sessionId, replyText);
+          if (!ok) return;
+          setInserted(true);
+          if (timerRef.current) clearTimeout(timerRef.current);
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            setInserted(false);
+          }, 1500);
+        }, [sessionId, replyText]);
+
+        if (!eligible || !replyText) return null;
+
+        const label = inserted ? translate('sideChat.insertedToMain') : translate('sideChat.insertToMain');
+        return h('button', {
+          type: 'button',
+          className: `dsh-side-assistant-insert-btn${inserted ? ' dsh-side-assistant-insert-btn--done' : ''}`,
+          'data-dsh-side-ui': 'insert-to-main',
+          title: label,
+          'aria-label': label,
+          onClick: () => { void handleClick(); },
+        },
+        inserted
+          ? h('svg', {
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          }, h('path', { d: 'M3.5 8.5L6.5 11.5L12.5 4.8' }))
+          : h('svg', {
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.5,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M6.5 4.5L3 8l3.5 3.5' }),
+          h('path', { d: 'M3.2 8H10a3 3 0 0 1 3 3v1' })));
+      }
+
+      return { SideChatTab, EmbeddedConversationPanel, SideChatTabTitle, SideChatInsertToMainAction };
     }
 
     // ---- src/client/annotations-tab.js ----
@@ -9396,8 +9863,11 @@ window.__ModuleLoader__.load({
           const syncSidebarHide = () => {
             if (typeof document === 'undefined' || !document.head) return;
             const activeId = ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+            const byId = ctx.sessions?.list?.getSnapshot?.()?.byId || {};
             const rules = [];
             for (const sideId of controller.getAllSideChatIds()) {
+              // Native origin:'side' sessions on DSH >=0.3.0 are already hidden by the workspace tree.
+              if (byId[sideId]?.origin === 'side') continue;
               if (sideId && sideId !== activeId) {
                 rules.push(`[data-sidebar-list-area] [data-row-key="session:${sideId}"] { display: none !important; }`);
               }
@@ -9433,7 +9903,12 @@ window.__ModuleLoader__.load({
           };
         }, 'dsh-side: controller');
 
-        const { SideChatTab, EmbeddedConversationPanel } = createSideChatComponents(React, {
+        const {
+          SideChatTab,
+          EmbeddedConversationPanel,
+          SideChatTabTitle,
+          SideChatInsertToMainAction,
+        } = createSideChatComponents(React, {
           ctx, controller, translate,
         });
         const AnnotationsTab = createAnnotationsTab(React, {
@@ -9510,7 +9985,6 @@ window.__ModuleLoader__.load({
           ctx.effect(() => ctx.sidebarRight.registerCloseHandler(SIDE_CHAT_KIND, (_sessionId, tab) => {
             const parsed = parseSideChatAddress(tab?.contentId);
             if (!parsed?.sideSessionId) return;
-            if (controller.isPromotedSideChat(parsed.sideSessionId)) return;
             void controller.discardSideChat(parsed.sideSessionId).catch(() => {});
           }), 'dsh-side: side-chat close handler');
         }
@@ -9579,6 +10053,12 @@ window.__ModuleLoader__.load({
             children: { [EMBEDDED_CONVERSATION_SLOT]: { kind: 'single', scope: 'session' } },
           }, SideChatTab));
 
+          scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
+            name: 'sidebar.right.pane.tab.title',
+            key: SIDE_CHAT_TAB_ID,
+            locale: LOCALE_NS,
+          }, SideChatTabTitle));
+
           scope.slots.inject(EMBEDDED_CONVERSATION_SLOT, () => scope.slots.register({
             name: EMBEDDED_CONVERSATION_SLOT,
           }, EmbeddedConversationPanel));
@@ -9589,6 +10069,63 @@ window.__ModuleLoader__.load({
             locale: LOCALE_NS,
           }, AnnotationsTab));
         });
+
+        wireOptional(['shortcuts'], (scope) => {
+          if (typeof scope.shortcuts?.register !== 'function') return;
+          const defaultShortcut = { code: 'KeyS', modifiers: ['primary', 'alt'] };
+          scope.effect(() => scope.shortcuts.register({
+            id: 'dsh-margin.sidechat.open',
+            label: () => translate('sideChat.shortcutLabel'),
+            aliases: ['side chat', 'sidechat', 'margin', '侧边聊天', '侧边对话'],
+            regions: ['page', 'editable', 'terminal'],
+            modals: [],
+            defaults: {
+              'desktop:macos': defaultShortcut,
+              'desktop:windows': defaultShortcut,
+              'desktop:linux': defaultShortcut,
+              'web:macos': defaultShortcut,
+              'web:windows': defaultShortcut,
+            },
+            resolve: ({ target: element } = {}) => {
+              const cmdTarget = typeof ctx.sidebarRight?.commandTarget === 'function'
+                ? ctx.sidebarRight.commandTarget(element || null)
+                : null;
+              const sid = cmdTarget?.sessionId || ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+              if (!sid) {
+                return { status: 'blocked', reason: translate('sideChat.noActiveSession') };
+              }
+              return {
+                status: 'handled',
+                run: () => { void controller.openOrForkSideChat(sid).catch(() => {}); },
+              };
+            },
+          }), 'dsh-side: shortcut');
+        });
+
+        wireOptional(['commandUi'], (scope) => {
+          if (typeof scope.commandUi?.register !== 'function') return;
+          scope.effect(() => scope.commandUi.register({
+            name: 'side',
+            label: () => translate('header.sideChat'),
+            description: () => translate('sideChat.commandDesc'),
+            icon: SideChatGuideIcon,
+            available: () => true,
+            ui: {
+              kind: 'action',
+              run: (session) => {
+                const sid = session?.sessionId || ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+                if (sid) void controller.openOrForkSideChat(sid).catch(() => {});
+              },
+            },
+          }), 'dsh-side: /side command');
+        });
+
+        ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+          name: 'conversation.chat.assistant-actions',
+          id: 'dsh-margin-insert-to-main',
+          order: 30,
+          locale: LOCALE_NS,
+        }, SideChatInsertToMainAction));
 
         function SuppressNativeQuote({ sessionId, inputActions }) {
           React.useEffect(() => controller.registerInputActions(sessionId, inputActions), [sessionId, inputActions]);

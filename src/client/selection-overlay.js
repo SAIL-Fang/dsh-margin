@@ -5,13 +5,95 @@ import { resolveActiveLocaleCode } from './api-client.js';
 import { findRangeForAnnotation } from './highlight-manager.js';
 import { createSessionFindBar } from './find-bar.js';
 
+function isInlineProseButton(buttonEl) {
+  if (!buttonEl || typeof buttonEl.closest !== 'function') return false;
+  if (buttonEl.closest('[data-dsh-side-ui], [data-text-interaction-surface], [data-text-interaction-exclude], [data-composer-seat], [data-sidebar-list-area], [data-changed-files], [data-presented-file], nav')) {
+    return false;
+  }
+  // DSH renders clickable inline-code file mentions as <code><button>...</button></code>.
+  if (buttonEl.parentElement?.tagName === 'CODE') {
+    return true;
+  }
+  // DSH renders Markdown file links (`[file.js](</abs/path>)`) as inline <button> inside prose blocks.
+  const inMessageProse = Boolean(
+    buttonEl.closest('[data-text-interaction-source], [data-message-bubble], [data-sidebar-chat]')
+    && buttonEl.closest('p, li, blockquote, td, th, dd, dt, h1, h2, h3, h4, h5, h6'),
+  );
+  return inMessageProse;
+}
+
 function isExcludedElement(node) {
   const el = node && node.nodeType === 1 ? node : node?.parentElement;
   if (!el || typeof el.closest !== 'function') return true;
-  if (el.closest('[data-dsh-side-ui], [data-text-interaction-surface], input, textarea, [contenteditable="true"], button, select')) {
+  if (el.closest('[data-dsh-side-ui], [data-text-interaction-surface], [data-text-interaction-exclude], input, textarea, [contenteditable="true"], select')) {
+    return true;
+  }
+  const btn = el.closest('button');
+  if (btn && !isInlineProseButton(btn)) {
     return true;
   }
   return false;
+}
+
+function resolveElementFromBoundary(container, offset, isEnd) {
+  if (!container) return null;
+  if (container.nodeType === 1) {
+    const children = container.childNodes;
+    if (children && children.length > 0) {
+      const idx = isEnd ? offset - 1 : offset;
+      if (idx >= 0 && idx < children.length) {
+        const child = children[idx];
+        if (child) {
+          if (child.nodeType === 1 && typeof child.closest === 'function') return child;
+          if (child.parentElement) return child.parentElement;
+        }
+      }
+    }
+    return container;
+  }
+  return container.parentElement || null;
+}
+
+/**
+ * Triple-click (paragraph/line) selection on the last block of a message often places
+ * `range.endContainer` at offset 0 of the following sibling (e.g. a message action `<button>`
+ * or another turn container). Clamp the range back to the text source when only whitespace
+ * lies beyond the source end.
+ */
+export function normalizeSelectionRange(rawRange) {
+  if (!rawRange) return null;
+  const startEl = resolveElementFromBoundary(rawRange.startContainer, rawRange.startOffset, false);
+  const source = startEl?.closest?.('[data-text-interaction-source], [data-message-bubble], pre, article') || null;
+  if (source && typeof source.contains === 'function' && !source.contains(rawRange.endContainer)) {
+    try {
+      const tail = rawRange.cloneRange();
+      tail.setStart(source, source.childNodes.length);
+      if (tail.toString().trim() === '') {
+        const clamped = rawRange.cloneRange();
+        clamped.setEnd(source, source.childNodes.length);
+        if (!clamped.collapsed) return clamped;
+      }
+    } catch {
+      // Keep rawRange if browser range clamping fails.
+    }
+  }
+  return rawRange;
+}
+
+export function isSelectionRangeExcluded(range) {
+  if (!range) return true;
+  const startEl = resolveElementFromBoundary(range.startContainer, range.startOffset, false);
+  if (isExcludedElement(startEl || range.startContainer)) {
+    return true;
+  }
+  // When endOffset === 0, the selection ends strictly BEFORE endContainer (nothing inside
+  // endContainer is selected — common on triple-click when Chromium anchors the end at the
+  // next element such as an action bar <button>). Never exclude based on an unselected endContainer.
+  if (range.endOffset === 0) {
+    return false;
+  }
+  const endEl = resolveElementFromBoundary(range.endContainer, range.endOffset, true);
+  return isExcludedElement(endEl || range.endContainer);
 }
 
 function extractSourceLabel(commonEl, sourceKind, localeLang) {
@@ -73,8 +155,8 @@ function captureCurrentSelection() {
   const text = sel.toString().replace(/\r\n/g, '\n').trim();
   if (!text) return null;
 
-  const range = sel.getRangeAt(0);
-  if (isExcludedElement(range.startContainer) || isExcludedElement(range.endContainer)) {
+  const range = normalizeSelectionRange(sel.getRangeAt(0));
+  if (isSelectionRangeExcluded(range)) {
     return null;
   }
 
@@ -85,9 +167,11 @@ function captureCurrentSelection() {
   const anchorRect = firstRect && (firstRect.width > 0 || firstRect.height > 0) ? firstRect : boundsRect;
   if (!anchorRect || (anchorRect.width === 0 && anchorRect.height === 0)) return null;
 
-  const commonEl = range.commonAncestorContainer.nodeType === 1
+  const startEl = resolveElementFromBoundary(range.startContainer, range.startOffset, false);
+  const rawCommonEl = range.commonAncestorContainer.nodeType === 1
     ? range.commonAncestorContainer
     : range.commonAncestorContainer.parentElement;
+  const commonEl = startEl || rawCommonEl;
 
   const sideChatRoot = commonEl?.closest('[data-dsh-side-session-id]');
   const sideSessionId = sideChatRoot?.getAttribute('data-dsh-side-session-id') || null;
@@ -353,37 +437,84 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
     }, [activeSessionId]);
 
     React.useEffect(() => {
+      let checkTimer = null;
+      let pointerActive = false;
+
       const handleSelectionTrigger = () => {
+        checkTimer = null;
         if (composerOpenRef.current) return;
         const captured = captureCurrentSelection();
         setSelection(captured);
         if (captured) setError('');
       };
 
-      const handlePointerUp = () => {
-        setTimeout(handleSelectionTrigger, 12);
+      const scheduleSelectionCheck = (delayMs = 16) => {
+        if (checkTimer !== null) clearTimeout(checkTimer);
+        checkTimer = setTimeout(handleSelectionTrigger, delayMs);
+      };
+
+      const handlePointerUp = (event) => {
+        pointerActive = false;
+        const target = event?.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-dsh-side-ui]')) return;
+        scheduleSelectionCheck(16);
+      };
+
+      const handleMouseUp = (event) => {
+        pointerActive = false;
+        const target = event?.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-dsh-side-ui]')) return;
+        // MouseEvent carries the real click count (detail 2 = double-click, 3 = triple-click line select).
+        if (event?.detail >= 2) {
+          scheduleSelectionCheck(24);
+        }
+      };
+
+      const handleDoubleClick = (event) => {
+        pointerActive = false;
+        const target = event?.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-dsh-side-ui]')) return;
+        scheduleSelectionCheck(20);
+      };
+
+      const handleSelectionChange = () => {
+        if (pointerActive || composerOpenRef.current) return;
+        scheduleSelectionCheck(60);
       };
 
       const handleKeyUp = (event) => {
         if (event.key === 'Escape') {
+          if (checkTimer !== null) {
+            clearTimeout(checkTimer);
+            checkTimer = null;
+          }
           setComposerOpen(false);
           setSelection(null);
           setError('');
           return;
         }
         if (event.shiftKey || event.key === 'a' || event.key === 'A') {
-          setTimeout(handleSelectionTrigger, 12);
+          scheduleSelectionCheck(16);
         }
       };
 
       const handlePointerDown = (event) => {
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('[data-dsh-side-ui]')) return;
+        pointerActive = true;
+        if (checkTimer !== null) {
+          clearTimeout(checkTimer);
+          checkTimer = null;
+        }
         if (composerOpenRef.current) {
           setComposerOpen(false);
           setError('');
         }
         setSelection(null);
+      };
+
+      const handlePointerCancel = () => {
+        pointerActive = false;
       };
 
       const handleViewportMove = () => {
@@ -393,16 +524,27 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
       };
 
       document.addEventListener('pointerup', handlePointerUp, true);
+      document.addEventListener('mouseup', handleMouseUp, true);
+      document.addEventListener('pointercancel', handlePointerCancel, true);
+      document.addEventListener('dblclick', handleDoubleClick, true);
+      document.addEventListener('selectionchange', handleSelectionChange);
       document.addEventListener('keyup', handleKeyUp, true);
       document.addEventListener('pointerdown', handlePointerDown, true);
       document.addEventListener('scroll', handleViewportMove, true);
       window.addEventListener('resize', handleViewportMove);
+      window.addEventListener('blur', handlePointerCancel);
       return () => {
+        if (checkTimer !== null) clearTimeout(checkTimer);
         document.removeEventListener('pointerup', handlePointerUp, true);
+        document.removeEventListener('mouseup', handleMouseUp, true);
+        document.removeEventListener('pointercancel', handlePointerCancel, true);
+        document.removeEventListener('dblclick', handleDoubleClick, true);
+        document.removeEventListener('selectionchange', handleSelectionChange);
         document.removeEventListener('keyup', handleKeyUp, true);
         document.removeEventListener('pointerdown', handlePointerDown, true);
         document.removeEventListener('scroll', handleViewportMove, true);
         window.removeEventListener('resize', handleViewportMove);
+        window.removeEventListener('blur', handlePointerCancel);
       };
     }, []);
 

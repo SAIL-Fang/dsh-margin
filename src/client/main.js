@@ -89,8 +89,11 @@ export function createClientPlugin(React, ReactDOM = null) {
       const syncSidebarHide = () => {
         if (typeof document === 'undefined' || !document.head) return;
         const activeId = ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+        const byId = ctx.sessions?.list?.getSnapshot?.()?.byId || {};
         const rules = [];
         for (const sideId of controller.getAllSideChatIds()) {
+          // Native origin:'side' sessions on DSH >=0.3.0 are already hidden by the workspace tree.
+          if (byId[sideId]?.origin === 'side') continue;
           if (sideId && sideId !== activeId) {
             rules.push(`[data-sidebar-list-area] [data-row-key="session:${sideId}"] { display: none !important; }`);
           }
@@ -126,7 +129,12 @@ export function createClientPlugin(React, ReactDOM = null) {
       };
     }, 'dsh-side: controller');
 
-    const { SideChatTab, EmbeddedConversationPanel } = createSideChatComponents(React, {
+    const {
+      SideChatTab,
+      EmbeddedConversationPanel,
+      SideChatTabTitle,
+      SideChatInsertToMainAction,
+    } = createSideChatComponents(React, {
       ctx, controller, translate,
     });
     const AnnotationsTab = createAnnotationsTab(React, {
@@ -203,7 +211,6 @@ export function createClientPlugin(React, ReactDOM = null) {
       ctx.effect(() => ctx.sidebarRight.registerCloseHandler(SIDE_CHAT_KIND, (_sessionId, tab) => {
         const parsed = parseSideChatAddress(tab?.contentId);
         if (!parsed?.sideSessionId) return;
-        if (controller.isPromotedSideChat(parsed.sideSessionId)) return;
         void controller.discardSideChat(parsed.sideSessionId).catch(() => {});
       }), 'dsh-side: side-chat close handler');
     }
@@ -272,6 +279,12 @@ export function createClientPlugin(React, ReactDOM = null) {
         children: { [EMBEDDED_CONVERSATION_SLOT]: { kind: 'single', scope: 'session' } },
       }, SideChatTab));
 
+      scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: SIDE_CHAT_TAB_ID,
+        locale: LOCALE_NS,
+      }, SideChatTabTitle));
+
       scope.slots.inject(EMBEDDED_CONVERSATION_SLOT, () => scope.slots.register({
         name: EMBEDDED_CONVERSATION_SLOT,
       }, EmbeddedConversationPanel));
@@ -282,6 +295,63 @@ export function createClientPlugin(React, ReactDOM = null) {
         locale: LOCALE_NS,
       }, AnnotationsTab));
     });
+
+    wireOptional(['shortcuts'], (scope) => {
+      if (typeof scope.shortcuts?.register !== 'function') return;
+      const defaultShortcut = { code: 'KeyS', modifiers: ['primary', 'alt'] };
+      scope.effect(() => scope.shortcuts.register({
+        id: 'dsh-margin.sidechat.open',
+        label: () => translate('sideChat.shortcutLabel'),
+        aliases: ['side chat', 'sidechat', 'margin', '侧边聊天', '侧边对话'],
+        regions: ['page', 'editable', 'terminal'],
+        modals: [],
+        defaults: {
+          'desktop:macos': defaultShortcut,
+          'desktop:windows': defaultShortcut,
+          'desktop:linux': defaultShortcut,
+          'web:macos': defaultShortcut,
+          'web:windows': defaultShortcut,
+        },
+        resolve: ({ target: element } = {}) => {
+          const cmdTarget = typeof ctx.sidebarRight?.commandTarget === 'function'
+            ? ctx.sidebarRight.commandTarget(element || null)
+            : null;
+          const sid = cmdTarget?.sessionId || ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+          if (!sid) {
+            return { status: 'blocked', reason: translate('sideChat.noActiveSession') };
+          }
+          return {
+            status: 'handled',
+            run: () => { void controller.openOrForkSideChat(sid).catch(() => {}); },
+          };
+        },
+      }), 'dsh-side: shortcut');
+    });
+
+    wireOptional(['commandUi'], (scope) => {
+      if (typeof scope.commandUi?.register !== 'function') return;
+      scope.effect(() => scope.commandUi.register({
+        name: 'side',
+        label: () => translate('header.sideChat'),
+        description: () => translate('sideChat.commandDesc'),
+        icon: SideChatGuideIcon,
+        available: () => true,
+        ui: {
+          kind: 'action',
+          run: (session) => {
+            const sid = session?.sessionId || ctx.sidebarRight?.mounted?.getSnapshot?.() || null;
+            if (sid) void controller.openOrForkSideChat(sid).catch(() => {});
+          },
+        },
+      }), 'dsh-side: /side command');
+    });
+
+    ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+      name: 'conversation.chat.assistant-actions',
+      id: 'dsh-margin-insert-to-main',
+      order: 30,
+      locale: LOCALE_NS,
+    }, SideChatInsertToMainAction));
 
     function SuppressNativeQuote({ sessionId, inputActions }) {
       React.useEffect(() => controller.registerInputActions(sessionId, inputActions), [sessionId, inputActions]);

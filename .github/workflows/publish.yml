@@ -42,8 +42,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test
-        run: npm test
+      - name: Check & Test
+        run: npm run check
 
       # Re-pushing an existing tag, or tagging a version that was already
       # published by hand, must not fail the run.

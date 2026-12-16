@@ -21,6 +21,7 @@ import { createComposerNotesDock } from './composer-dock.js';
 import { createSentNotesUserText } from './sent-notes-node.js';
 import { createEditableUserMessageNodeView } from './editable-user-node.js';
 import { createPromptSuggestionsComponents } from './prompt-suggestions.js';
+import { createSlotBoundary } from './error-boundary.js';
 import { createAnnotatableHtmlBody, parseSessionFileResourceAddress } from './html-preview.js';
 import { createDocumentAnnotateAction } from './document-annotate.js';
 import { HTML_ANNOTATE_PREVIEW_ID } from '../shared/visual-annotation.js';
@@ -168,6 +169,47 @@ export function createClientPlugin(React, ReactDOM = null) {
     const DocumentAnnotateAction = createDocumentAnnotateAction(React, ReactDOM, {
       ctx, controller, translate,
     });
+    const guardSlot = createSlotBoundary(React);
+
+    const fallbackNativeUserContent = (props) => {
+      const renderFactorySlot = props?.renderFactorySlot;
+      if (typeof renderFactorySlot !== 'function') return null;
+      const blocks = Array.isArray(props?.node?.data?.content) ? props.node.data.content : [];
+      const texts = [];
+      const attachments = [];
+      const extraBlocks = [];
+      for (const b of blocks) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.type === 'text' && typeof b.text === 'string') texts.push(b.text);
+        else if (b.type === 'image' && b.attachment !== undefined) attachments.push({ type: 'image', image: { attachment: b.attachment } });
+        else if (b.type === 'file' && b.attachment !== undefined) attachments.push({ type: 'file', file: b.attachment });
+        else extraBlocks.push(b);
+      }
+      return renderFactorySlot('conversation.chat.user.content', {
+        content: { text: texts.join(''), attachments, extraBlocks },
+        loadImage: props.loadImage,
+        facts: {},
+        interactive: true,
+      });
+    };
+
+    const SafeSideChatTab = guardSlot(SideChatTab, { slotName: 'sidebar.side-chat' });
+    const SafeEmbeddedConversationPanel = guardSlot(EmbeddedConversationPanel, { slotName: 'sidebar.side-chat-conversation' });
+    const SafeAnnotationsTab = guardSlot(AnnotationsTab, { slotName: 'sidebar.annotations' });
+    const SafeHeaderSideActions = guardSlot(HeaderSideActions, { slotName: 'header.utilities' });
+    const SafeSelectionOverlay = guardSlot(SelectionOverlay, { slotName: 'shell.selection-overlay' });
+    const SafeComposerNotesDock = guardSlot(ComposerNotesDock, { slotName: 'input.composer-notes' });
+    const SafeSentNotesUserText = guardSlot(SentNotesUserText, { slotName: 'user.text.sent-notes' });
+    const SafeEditableUserMessageNodeView = guardSlot(EditableUserMessageNodeView, {
+      slotName: 'chat.node.user',
+      getResetKey: (p) => `${p?.sessionId || ''}:${p?.node?.key || ''}`,
+      fallback: fallbackNativeUserContent,
+    });
+    const SafePromptSuggestionsBar = guardSlot(PromptSuggestionsBar, { slotName: 'input.prompt-suggestions' });
+    const SafePromptSuggestionsSettingsRow = guardSlot(PromptSuggestionsSettingsRow, { slotName: 'settings.prompt-suggestions' });
+    const SafeAnnotatableHtmlBody = guardSlot(AnnotatableHtmlBody, { slotName: 'document.html-preview' });
+    const SafeDocumentAnnotateAction = guardSlot(DocumentAnnotateAction, { slotName: 'document.annotate-action' });
+    const SafeSideChatInsertToMainAction = guardSlot(SideChatInsertToMainAction, { slotName: 'assistant.insert-to-main' });
 
     const wireOptional = (deps, fn) => {
       if (typeof ctx.inject === 'function') {
@@ -192,7 +234,7 @@ export function createClientPlugin(React, ReactDOM = null) {
         name: 'conversation.user.text.node',
         key: 'dshSideNotes',
         priority: 50,
-      }, SentNotesUserText));
+      }, SafeSentNotesUserText));
     });
 
     wireOptional(['conversation'], (scope) => {
@@ -288,7 +330,7 @@ export function createClientPlugin(React, ReactDOM = null) {
         key: SIDE_CHAT_TAB_ID,
         locale: LOCALE_NS,
         children: { [EMBEDDED_CONVERSATION_SLOT]: { kind: 'single', scope: 'session' } },
-      }, SideChatTab));
+      }, SafeSideChatTab));
 
       scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
         name: 'sidebar.right.pane.tab.title',
@@ -298,13 +340,13 @@ export function createClientPlugin(React, ReactDOM = null) {
 
       scope.slots.inject(EMBEDDED_CONVERSATION_SLOT, () => scope.slots.register({
         name: EMBEDDED_CONVERSATION_SLOT,
-      }, EmbeddedConversationPanel));
+      }, SafeEmbeddedConversationPanel));
 
       scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
         name: 'sidebar.right.pane.tab',
         key: ANNOTATIONS_TAB_ID,
         locale: LOCALE_NS,
-      }, AnnotationsTab));
+      }, SafeAnnotationsTab));
     });
 
     wireOptional(['shortcuts'], (scope) => {
@@ -362,7 +404,7 @@ export function createClientPlugin(React, ReactDOM = null) {
       id: 'dsh-margin-insert-to-main',
       order: 30,
       locale: LOCALE_NS,
-    }, SideChatInsertToMainAction));
+    }, SafeSideChatInsertToMainAction));
 
     function SuppressNativeQuote({ sessionId, inputActions }) {
       React.useEffect(() => controller.registerInputActions(sessionId, inputActions), [sessionId, inputActions]);
@@ -380,35 +422,35 @@ export function createClientPlugin(React, ReactDOM = null) {
       key: 'user',
       priority: -10,
       locale: LOCALE_NS,
-    }, EditableUserMessageNodeView));
+    }, SafeEditableUserMessageNodeView));
 
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
       name: 'conversation.session.header.utilities',
       id: 'dsh-side-header-utilities',
       order: 15,
       locale: LOCALE_NS,
-    }, HeaderSideActions));
+    }, SafeHeaderSideActions));
 
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
       name: 'conversation.input.dock',
       id: 'dsh-margin-prompt-suggestions',
       order: 95,
       locale: LOCALE_NS,
-    }, PromptSuggestionsBar));
+    }, SafePromptSuggestionsBar));
 
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
       name: 'conversation.input.dock',
       id: 'dsh-side-composer-notes',
       order: 99,
       locale: LOCALE_NS,
-    }, ComposerNotesDock));
+    }, SafeComposerNotesDock));
 
     ctx.slots.inject('settings.general.group.interaction.item', () => ctx.slots.register({
       name: 'settings.general.group.interaction.item',
       id: 'dsh-margin-prompt-suggestions',
       order: 35,
       locale: LOCALE_NS,
-    }, PromptSuggestionsSettingsRow));
+    }, SafePromptSuggestionsSettingsRow));
 
     ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
       name: 'sidebar.right.tab.document',
@@ -426,21 +468,21 @@ export function createClientPlugin(React, ReactDOM = null) {
           return wsFiles.readBytes(parsed.sessionId, relativePath, { baseFile: parsed.path }, signal);
         },
       }),
-    }, AnnotatableHtmlBody));
+    }, SafeAnnotatableHtmlBody));
 
     ctx.slots.inject('sidebar.right.tab.document.actions', () => ctx.slots.register({
       name: 'sidebar.right.tab.document.actions',
       id: 'dsh-side-doc-annotate',
       order: 10,
       locale: LOCALE_NS,
-    }, DocumentAnnotateAction));
+    }, SafeDocumentAnnotateAction));
 
     ctx.slots.inject('shell.overlay', () => ctx.slots.register({
       name: 'shell.overlay',
       id: 'dsh-side-selection-overlay',
       order: 40,
       locale: LOCALE_NS,
-    }, SelectionOverlay));
+    }, SafeSelectionOverlay));
   }
 
   return {

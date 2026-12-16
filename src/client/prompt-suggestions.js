@@ -169,6 +169,10 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
         if (nw <= 1 || nh <= 1) return;
         setSize((prev) => (prev.width === nw && prev.height === nh ? prev : { width: nw, height: nh }));
       };
+      if (el.clientWidth > 1 && el.clientHeight > 1) {
+        initialized = true;
+        update(el.clientWidth, el.clientHeight);
+      }
       const ro = new ResizeObserver((entries) => {
         const rect = entries[0]?.contentRect;
         const w = el.clientWidth || rect?.width || 0;

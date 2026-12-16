@@ -3,6 +3,7 @@ import { registerHttpApi } from './src/host/http-api.js';
 import { registerSideNotesTool } from './src/host/agent-tool.js';
 import {
   inspectRewindChanges,
+  readSessionFileAttachment,
   rewindSessionInPlace,
   stripRewindMarkersFromLlmOptions,
 } from './src/host/rewind.js';
@@ -10,6 +11,11 @@ import {
   registerSideChatSystemPrompt,
   sanitizeSideChatSession,
 } from './src/host/sidechat-policy.js';
+import {
+  registerPromptSuggestionsSystemPrompt,
+  shouldInterceptLlmCallForSuggestions,
+  wrapLlmStreamForPromptSuggestions,
+} from './src/host/prompt-suggestions.js';
 
 export const name = 'dsh-margin';
 
@@ -51,6 +57,7 @@ export function apply(ctx, config = {}) {
   const apiOptions = {
     rewindSession: (payload) => rewindSessionInPlace(ctx, store, payload),
     inspectRewind: (payload) => inspectRewindChanges(ctx, payload),
+    readSessionFile: (payload) => readSessionFileAttachment(ctx, payload),
     discardSideChat: async (sideSessionId) => {
       const archived = await archiveSessionBestEffort(ctx, sideSessionId);
       const removed = await store.removeSideChat(sideSessionId);
@@ -61,7 +68,13 @@ export function apply(ctx, config = {}) {
       return { ...removed, promoted: true };
     },
     sanitizeSideChat: (sideSessionId) => sanitizeSideChatSession(ctx, sideSessionId),
+    onSettingsUpdated: () => {
+      try { ctx.emit?.('system-prompt/change'); } catch { /* ignore */ }
+    },
   };
+
+  // Preload persisted settings & suggestions on boot so synchronous hooks see saved state immediately.
+  void store.ensureLoaded().catch(() => {});
 
   if (typeof ctx.on === 'function') {
     ctx.on('llm/stream', (options, next) => {
@@ -70,7 +83,42 @@ export function apply(ctx, config = {}) {
       } catch {
         // Never block LLM dispatch on marker cleanup.
       }
-      return next();
+      const upstream = next();
+      try {
+        if (upstream && shouldInterceptLlmCallForSuggestions(ctx, options, store)) {
+          const sid = String(options.sessionId || '').trim();
+          return wrapLlmStreamForPromptSuggestions(upstream, {
+            onComplete: async ({ hasToolCalls, finishKind, options: extracted }) => {
+              if (hasToolCalls || finishKind !== 'stop') return;
+              if (extracted.length > 0) {
+                await store.setPromptSuggestions(sid, extracted, `llm-${Date.now()}`);
+              } else {
+                await store.clearPromptSuggestions(sid);
+              }
+            },
+          });
+        }
+      } catch {
+        // Never block LLM streaming on suggestion filtering.
+      }
+      return upstream;
+    });
+
+    ctx.on('session/event', (session, event) => {
+      try {
+        const sid = session?.id;
+        if (!sid || !event) return;
+        if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+          void store.clearPromptSuggestions(sid).catch(() => {});
+        } else if (event.type === 'turn/end') {
+          const reasonKind = event.data?.reason?.kind;
+          if (reasonKind === 'aborted' || reasonKind === 'error') {
+            void store.clearPromptSuggestions(sid).catch(() => {});
+          }
+        }
+      } catch {
+        // Never interfere with session event fanout.
+      }
     });
   }
 
@@ -83,6 +131,7 @@ export function apply(ctx, config = {}) {
     });
     ctx.inject(['systemPrompt'], (scope) => {
       scope.effect(() => registerSideChatSystemPrompt(scope, store), 'dsh-side: sidechat policy prompt');
+      scope.effect(() => registerPromptSuggestionsSystemPrompt(scope, store), 'dsh-side: prompt suggestions policy');
     });
     ctx.inject(['workspaceRegistry'], (scope) => {
       // Ephemeral scratchpad policy: archive & discard leftover side chats from prior runs on boot.
@@ -97,6 +146,7 @@ export function apply(ctx, config = {}) {
     }
     if (ctx.systemPrompt) {
       ctx.effect?.(() => registerSideChatSystemPrompt(ctx, store), 'dsh-side: sidechat policy prompt');
+      ctx.effect?.(() => registerPromptSuggestionsSystemPrompt(ctx, store), 'dsh-side: prompt suggestions policy');
     }
     if (ctx.workspaceRegistry) {
       void purgeEphemeralSideChatsOnBoot(ctx, store).catch(() => {});

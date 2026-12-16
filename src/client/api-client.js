@@ -18,6 +18,58 @@ import {
 const LOCAL_CACHE_PREFIX = 'dsh-side.v1.bundle.';
 const ALL_SIDE_CHAT_IDS_KEY = 'dsh-side.v1.allSideChatIds';
 const ATTACH_VISUAL_IMAGES_KEY = 'dsh-side.v1.attachVisualImages';
+const PROMPT_SUGGESTIONS_ENABLED_KEY = 'dsh-side.v1.promptSuggestionsEnabled';
+const SUPPORTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function readPromptSuggestionsPref() {
+  try {
+    const raw = window.localStorage.getItem(PROMPT_SUGGESTIONS_ENABLED_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage errors.
+  }
+  return true;
+}
+
+function writePromptSuggestionsPref(enabled) {
+  try {
+    window.localStorage.setItem(PROMPT_SUGGESTIONS_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function resolveImageMediaTypeFromFile(mediaType, name) {
+  const normalized = typeof mediaType === 'string' ? mediaType.trim().toLowerCase() : '';
+  if (SUPPORTED_IMAGE_MEDIA_TYPES.has(normalized)) return normalized;
+  if (normalized === 'image/jpg') return 'image/jpeg';
+  const ext = typeof name === 'string' ? name.toLowerCase().split('.').pop() : '';
+  switch (ext) {
+    case 'png': return 'image/png';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'webp': return 'image/webp';
+    case 'gif': return 'image/gif';
+    default: return '';
+  }
+}
+
+async function readBlobAsUint8Array(blob) {
+  if (!blob) throw new Error('Attachment data is unavailable');
+  if (blob instanceof Uint8Array) return blob;
+  if (typeof blob.arrayBuffer === 'function') {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  if (typeof FileReader === 'function') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(new Uint8Array(reader.result));
+      reader.onerror = () => reject(reader.error || new Error('Failed to read attachment bytes'));
+      reader.readAsArrayBuffer(blob);
+    });
+  }
+  throw new Error('Unable to read attachment bytes in this runtime');
+}
 
 function readAttachVisualImagesPref() {
   try {
@@ -85,6 +137,8 @@ function emptyBundle(sessionId) {
     sideChats: [],
     forkInfo: null,
     hiddenTurns: [],
+    promptSuggestions: null,
+    settings: null,
   };
 }
 
@@ -128,6 +182,7 @@ export class SideClientController {
     this.discardedSideChatIds = new Set();
     this.supportsNativeSideOrigin = true;
     this.attachVisualImages = readAttachVisualImagesPref();
+    this.promptSuggestionsEnabled = readPromptSuggestionsPref();
     this.visualBaseSnapshots = new Map();
     this.visualThumbsByAnnotationId = new Map();
     this.localVisualMetaByAnnotationId = new Map();
@@ -323,6 +378,71 @@ export class SideClientController {
     this._notify();
   }
 
+  getPromptSuggestionsEnabled() {
+    return this.promptSuggestionsEnabled !== false;
+  }
+
+  async setPromptSuggestionsEnabled(enabled) {
+    const next = Boolean(enabled);
+    this.promptSuggestionsEnabled = next;
+    writePromptSuggestionsPref(next);
+    this._notify();
+    try {
+      await this._post({ action: 'settings.update', promptSuggestionsEnabled: next });
+    } catch {
+      // Keep local preference even if host is momentarily unavailable.
+    }
+    return next;
+  }
+
+  getPromptSuggestions(sessionId) {
+    if (!sessionId || !this.getPromptSuggestionsEnabled()) return null;
+    const bundle = this.getBundle(sessionId);
+    const entry = bundle?.promptSuggestions;
+    if (!entry || !Array.isArray(entry.options) || entry.options.length === 0) return null;
+    return entry;
+  }
+
+  async clearPromptSuggestions(sessionId) {
+    if (!sessionId) return;
+    const current = this.getBundle(sessionId);
+    if (current?.promptSuggestions) {
+      this._setBundle(sessionId, { ...current, promptSuggestions: null });
+    }
+    try {
+      await this._post({ action: 'suggestions.clear', sessionId });
+    } catch {
+      // Best-effort clear on host.
+    }
+  }
+
+  async sendSuggestionNow(sessionId, text) {
+    const trimmed = typeof text === 'string' ? text.trim() : '';
+    if (!sessionId || !trimmed) return false;
+    const current = this.getBundle(sessionId);
+    if (current?.promptSuggestions) {
+      this._setBundle(sessionId, { ...current, promptSuggestions: null });
+    }
+    const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+    const binding = this.ctx.sessions?.binding?.(sessionId);
+    if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+      const outcome = await convService.sendSession(binding.session, trimmed, [], 'queue');
+      if (outcome && outcome.kind === 'success') {
+        void this._post({ action: 'suggestions.clear', sessionId }).catch(() => {});
+        return true;
+      }
+      return false;
+    }
+    if (binding?.session && typeof binding.session.prompt === 'function') {
+      const res = await binding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
+      if (res && res.ok) {
+        void this._post({ action: 'suggestions.clear', sessionId }).catch(() => {});
+        return true;
+      }
+    }
+    return false;
+  }
+
   saveVisualBaseSnapshot(groupKey, snapshot) {
     if (!groupKey || !snapshot) return;
     this.visualBaseSnapshots.set(groupKey, snapshot);
@@ -430,9 +550,13 @@ export class SideClientController {
   _setBundle(sessionId, bundle) {
     if (!sessionId) return;
     const hydrated = this._mergeLocalVisualMeta(bundle);
+    if (hydrated?.settings && typeof hydrated.settings.promptSuggestionsEnabled === 'boolean') {
+      this.promptSuggestionsEnabled = hydrated.settings.promptSuggestionsEnabled;
+      writePromptSuggestionsPref(this.promptSuggestionsEnabled);
+    }
     if (sessionId === '__global__' && Array.isArray(hydrated?.allSideChatIds)) {
       this.globalHydrated = true;
-      const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
+      const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.discardedSideChatIds.has(id)));
       this.knownSideChatIds = authoritative;
       writeAllSideChatIds(this.knownSideChatIds);
     } else {
@@ -1059,65 +1183,168 @@ export class SideClientController {
     }
   }
 
-  async _prepareKeptImageParts(sessionId, session, keptImages) {
-    if (typeof session.readAttachment !== 'function') {
-      throw new Error('Session attachment reader unavailable');
+  async _fetchSessionFileBlob(sessionId, attachment) {
+    const attachmentId = attachment?.attachmentId;
+    if (!attachmentId) {
+      throw new Error('File attachment metadata is incomplete');
     }
+    const res = await fetch(
+      `.${API_PATH}?action=attachment.readFile&sessionId=${encodeURIComponent(sessionId)}&attachmentId=${encodeURIComponent(attachmentId)}`,
+      { method: 'GET', credentials: 'same-origin' },
+    );
+    if (!res.ok) {
+      let msg = `Failed to read file attachment (HTTP ${res.status})`;
+      try {
+        const json = await res.json();
+        if (json?.error?.message) msg = json.error.message;
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    if (typeof res.blob === 'function') {
+      return res.blob();
+    }
+    const buf = await res.arrayBuffer();
+    return new Blob([buf], { type: 'application/octet-stream' });
+  }
+
+  async _prepareEditedAttachmentParts(sessionId, session, items) {
     const uploader = this.fileUpload
       || (typeof this.ctx.get === 'function' ? this.ctx.get('fileUpload') : this.ctx.fileUpload);
     const snap = typeof session.getSnapshot === 'function' ? session.getSnapshot() : null;
     const isSubagent = Boolean(snap?.subagent);
-    const canUpload = !isSubagent
+    const canUploadImage = !isSubagent
       && Boolean(uploader && typeof uploader.uploadImage === 'function')
       && typeof Blob === 'function';
+    const canUploadFile = !isSubagent
+      && Boolean(uploader && typeof uploader.upload === 'function');
 
     const parts = [];
-    for (const attachment of keptImages) {
-      const readRes = await session.readAttachment(attachment);
-      if (!readRes?.ok || !readRes.value?.data) {
-        throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const kind = item.kind === 'file' ? 'file' : 'image';
+      const source = item.source === 'new' ? 'new' : 'existing';
+
+      if (kind === 'image' && source === 'existing') {
+        const attachment = item.attachment || item;
+        if (typeof session.readAttachment !== 'function') {
+          throw new Error('Session attachment reader unavailable');
+        }
+        const readRes = await session.readAttachment(attachment);
+        if (!readRes?.ok || !readRes.value?.data) {
+          throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+        }
+        const bytes = readRes.value.data;
+        const resolved = readRes.value.attachment || attachment;
+        const mediaType = resolved.mediaType || attachment.mediaType;
+        const rawName = attachment.name ?? resolved.name;
+        const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+        if (canUploadImage) {
+          const blob = new Blob([bytes], { type: mediaType });
+          const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+          if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+            throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+          }
+          parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+        } else {
+          parts.push({
+            type: 'image',
+            mediaType,
+            data: uint8ArrayToBase64(bytes),
+            ...(name ? { name } : {}),
+          });
+        }
+        continue;
       }
-      const bytes = readRes.value.data;
-      const resolved = readRes.value.attachment || attachment;
-      const mediaType = resolved.mediaType || attachment.mediaType;
-      const rawName = attachment.name ?? resolved.name;
-      const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
-      if (canUpload) {
-        const blob = new Blob([bytes], { type: mediaType });
-        const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+
+      if (kind === 'image' && source === 'new') {
+        const file = item.file;
+        if (!file) throw new Error('Image file is unavailable');
+        const rawName = item.name ?? file.name;
+        const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+        const mediaType = resolveImageMediaTypeFromFile(item.mediaType || file.type, name);
+        if (!mediaType) {
+          if (canUploadFile) {
+            const uploadRes = await uploader.upload(sessionId, file, name);
+            if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+              throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
+            }
+            parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+            continue;
+          }
+          throw new Error(`Unsupported image media type: ${file.type || name || '(unknown)'}`);
+        }
+        if (canUploadImage) {
+          const uploadRes = await uploader.uploadImage(sessionId, file, mediaType, name);
+          if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+            throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+          }
+          parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+        } else {
+          const bytes = await readBlobAsUint8Array(file);
+          parts.push({
+            type: 'image',
+            mediaType,
+            data: uint8ArrayToBase64(bytes),
+            ...(name ? { name } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (kind === 'file' && source === 'existing') {
+        const attachment = item.attachment || item;
+        if (!canUploadFile) {
+          throw new Error('File attachments are unavailable for this session');
+        }
+        const blob = await this._fetchSessionFileBlob(sessionId, attachment);
+        const name = typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : undefined;
+        const uploadRes = await uploader.upload(sessionId, blob, name);
         if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
-          throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+          throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
         }
         parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
-      } else {
-        parts.push({
-          type: 'image',
-          mediaType,
-          data: uint8ArrayToBase64(bytes),
-          ...(name ? { name } : {}),
-        });
+        continue;
+      }
+
+      if (kind === 'file' && source === 'new') {
+        const file = item.file;
+        if (!file) throw new Error('File attachment is unavailable');
+        if (!canUploadFile) {
+          throw new Error('File attachments are unavailable for this session');
+        }
+        const rawName = item.name ?? file.name;
+        const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+        const uploadRes = await uploader.upload(sessionId, file, name);
+        if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+          throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
+        }
+        parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
       }
     }
     return parts;
   }
 
-  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [] }) {
+  async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [], attachments = null }) {
     const trimmed = typeof newText === 'string' ? newText.trim() : '';
-    const images = Array.isArray(keptImages)
-      ? keptImages.filter((item) => item && typeof item === 'object')
-      : [];
-    if (!sessionId || (!trimmed && images.length === 0)) {
+    const normalizedAttachments = Array.isArray(attachments)
+      ? attachments.filter((item) => item && typeof item === 'object')
+      : (Array.isArray(keptImages)
+        ? keptImages
+          .filter((item) => item && typeof item === 'object')
+          .map((attachment) => ({ kind: 'image', source: 'existing', attachment }))
+        : []);
+    if (!sessionId || (!trimmed && normalizedAttachments.length === 0)) {
       throw new Error('Message content must not be empty');
     }
 
     const binding = this.ctx.sessions?.binding?.(sessionId);
-    let imageParts = [];
-    if (images.length > 0) {
+    let attachmentParts = [];
+    if (normalizedAttachments.length > 0) {
       if (!binding?.session || typeof binding.session.prompt !== 'function') {
         throw new Error('Session binding unavailable');
       }
-      // Read/stage kept images BEFORE rewinding so a read/upload failure never drops the original turn.
-      imageParts = await this._prepareKeptImageParts(sessionId, binding.session, images);
+      // Read/stage all kept & newly inserted attachments BEFORE rewinding so a failure never drops the original turn.
+      attachmentParts = await this._prepareEditedAttachmentParts(sessionId, binding.session, normalizedAttachments);
     }
 
     let result;
@@ -1146,13 +1373,14 @@ export class SideClientController {
     this._setBundle(sessionId, {
       ...current,
       hiddenTurns: mergedHidden,
+      promptSuggestions: null,
     });
 
     const activeBinding = this.ctx.sessions?.binding?.(sessionId) || binding;
-    if (imageParts.length > 0) {
+    if (attachmentParts.length > 0) {
       if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
         const promptContent = [
-          ...imageParts,
+          ...attachmentParts,
           ...(trimmed ? [{ type: 'text', text: trimmed }] : []),
         ];
         const promptRes = await activeBinding.session.prompt(promptContent, 'queue');

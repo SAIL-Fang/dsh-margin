@@ -961,6 +961,363 @@ window.__ModuleLoader__.load({
       return ranges;
     }
 
+    // ---- src/shared/prompt-suggestions.js ----
+    const MAX_SUGGESTION_OPTIONS = 5;
+    const MAX_OPTION_LENGTH = 200;
+    const MAX_HOLDBACK_CHARS = 900;
+
+    const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
+    const COMPLETE_OPTIONS_RE = /(?:^|[\r\n])([ \t]*(?:\*{1,2})?\[OPTIONS(?:\s+(?:multi|single))?\s*[:：]\s*([^\r\n]+?)\](?:\*{1,2})?[ \t]*)$/i;
+    const GLUED_OPTIONS_RE = /([ \t]*\[OPTIONS(?:\s+(?:multi|single))?\s*[:：]\s*([^\r\n]+?)\][ \t]*)$/i;
+    const HEAD_PREFIX = '[OPTIONS:';
+    const HEAD_VARIANTS = ['[OPTIONS:', '[OPTIONS：', '[OPTIONS MULTI:', '[OPTIONS MULTI：', '[OPTIONS SINGLE:', '[OPTIONS SINGLE：'];
+
+    function isInsideOpenCodeFence(text, upToIndex) {
+      const prefix = text.slice(0, upToIndex);
+      const lines = prefix.split(/\r?\n/);
+      let openFence = null;
+      for (let i = 0; i < lines.length; i += 1) {
+        const trimmed = lines[i].trimStart();
+        const m = /^(`{3,}|~{3,})/.exec(trimmed);
+        if (!m) continue;
+        const fence = m[1];
+        if (!openFence) {
+          openFence = { char: fence[0], len: fence.length };
+        } else if (fence[0] === openFence.char && fence.length >= openFence.len && trimmed.slice(fence.length).trim() === '') {
+          openFence = null;
+        }
+      }
+      return openFence !== null;
+    }
+
+    function isInsideInlineBacktick(lineBeforeMarker) {
+      let ticks = 0;
+      for (let i = 0; i < lineBeforeMarker.length; i += 1) {
+        if (lineBeforeMarker[i] === '`') ticks += 1;
+      }
+      return ticks % 2 === 1;
+    }
+
+    function splitOptionLabels(rawBody) {
+      const parts = [];
+      let current = '';
+      for (let i = 0; i < rawBody.length; i += 1) {
+        const ch = rawBody[i];
+        if (ch === '\\' && i + 1 < rawBody.length && (rawBody[i + 1] === '|' || rawBody[i + 1] === '｜')) {
+          current += rawBody[i + 1];
+          i += 1;
+          continue;
+        }
+        if (ch === '|' || ch === '｜') {
+          parts.push(current);
+          current = '';
+          continue;
+        }
+        current += ch;
+      }
+      parts.push(current);
+
+      const seen = new Set();
+      const options = [];
+      for (const part of parts) {
+        let label = part.trim().replace(/\s+/g, ' ');
+        if ((label.startsWith('"') && label.endsWith('"')) || (label.startsWith('“') && label.endsWith('”'))) {
+          label = label.slice(1, -1).trim();
+        }
+        if (!label || label.length > MAX_OPTION_LENGTH) continue;
+        if (seen.has(label)) continue;
+        seen.add(label);
+        options.push(label);
+        if (options.length >= MAX_SUGGESTION_OPTIONS) break;
+      }
+      return options;
+    }
+
+    /**
+     * Extract a trailing `[OPTIONS: A | B | C]` tag from an assistant reply.
+     * Returns `{ cleanText, options, matched }`.
+     * Never matches inside fenced code blocks, inline backticks, or mid-response prose.
+     */
+    function extractTrailingOptions(text) {
+      const raw = typeof text === 'string' ? text : '';
+      if (!raw || !/\[options/i.test(raw)) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+
+      const trimmedEnd = raw.replace(/[ \t\r\n]+$/, '');
+      if (!trimmedEnd) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+
+      // Case 1: Standalone final line `[OPTIONS: ...]` (optionally bold/italic wrapped, never backticked).
+      let match = COMPLETE_OPTIONS_RE.exec(trimmedEnd);
+      let markerStart = -1;
+      let body = '';
+
+      if (match) {
+        const fullLine = match[1];
+        markerStart = trimmedEnd.length - fullLine.length;
+        body = match[2];
+      } else {
+        // Case 2: Glued to the end of the final line: `Some reply. [OPTIONS: A | B]`
+        match = GLUED_OPTIONS_RE.exec(trimmedEnd);
+        if (match) {
+          markerStart = trimmedEnd.length - match[1].length;
+          const lastNewline = trimmedEnd.lastIndexOf('\n', markerStart);
+          const lineBefore = trimmedEnd.slice(lastNewline + 1, markerStart);
+          if (isInsideInlineBacktick(lineBefore)) {
+            return { cleanText: raw, options: [], matched: false };
+          }
+          body = match[2];
+        }
+      }
+
+      if (markerStart < 0) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+      if (isInsideOpenCodeFence(trimmedEnd, markerStart)) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+      // Reject nested `[OPTIONS:` inside the matched body (e.g. prose quoting the marker).
+      if (/\[options(?:\s+(?:multi|single))?\s*[:：]/i.test(body)) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+
+      const options = splitOptionLabels(body);
+      if (options.length === 0) {
+        return { cleanText: raw, options: [], matched: false };
+      }
+
+      const cleanText = trimmedEnd.slice(0, markerStart).replace(/[ \t\r\n]+$/, '');
+      return { cleanText, options, matched: true };
+    }
+
+    function isPotentialMarkerTail(tail) {
+      if (!tail || tail.length > MAX_HOLDBACK_CHARS) return false;
+      // Optional leading bold/italic wrapper before `[`
+      let s = tail.replace(/^\*{1,2}/, '');
+      if (!s) return true;
+      if (s[0] !== '[') return false;
+      const upper = s.toUpperCase();
+
+      // Check if `upper` is still a prefix of any valid `[OPTIONS...:` head.
+      for (const variant of HEAD_VARIANTS) {
+        if (variant.startsWith(upper)) return true;
+      }
+
+      // Otherwise it must already begin with a full `[OPTIONS...:` header.
+      const openMatch = /^\[OPTIONS(?:\s+(?:MULTI|SINGLE))?\s*[:：]/i.exec(s);
+      if (!openMatch) return false;
+
+      const afterOpen = s.slice(openMatch[0].length);
+      // Markers are single-line.
+      if (/[\r\n]/.test(afterOpen.replace(/[ \t\r\n]+$/, ''))) {
+        // Allow trailing newlines ONLY after a closing `]`.
+        const closeIdx = afterOpen.indexOf(']');
+        if (closeIdx === -1) return false;
+        const afterClose = afterOpen.slice(closeIdx + 1);
+        return /^(?:\*{1,2})?[ \t\r\n]*$/.test(afterClose);
+      }
+      const closeIdx = afterOpen.indexOf(']');
+      if (closeIdx === -1) {
+        // Still streaming options inside `[OPTIONS: ...`
+        return !/\[OPTIONS(?:\s+(?:MULTI|SINGLE))?\s*[:：]/i.test(afterOpen);
+      }
+      const afterClose = afterOpen.slice(closeIdx + 1);
+      // Allow only optional `**` and whitespace after `]`. Any prose invalidates the marker.
+      return /^(?:\*{1,2})?[ \t\r\n]*$/.test(afterClose);
+    }
+
+    function computeSafeEmitEnd(fullText, emittedLength) {
+      const len = fullText.length;
+      if (len <= emittedLength) return emittedLength;
+
+      // Locate the last non-whitespace character so we can hold back trailing blank lines/spaces
+      // that might precede a `[OPTIONS: ...]` line.
+      let endNonWs = len;
+      while (endNonWs > emittedLength && /[ \t\r\n]/.test(fullText[endNonWs - 1])) {
+        endNonWs -= 1;
+      }
+
+      // Search backward on the final non-empty line for a `[` or `*` that could start `[OPTIONS:`.
+      const lineStart = Math.max(emittedLength, fullText.lastIndexOf('\n', Math.max(0, endNonWs - 1)) + 1);
+      const lastLine = fullText.slice(lineStart, endNonWs);
+
+      if (lastLine.length > 0 && !isInsideOpenCodeFence(fullText, lineStart)) {
+        // Try candidate start positions of `*` or `[` on the final line (leftmost valid candidate wins).
+        for (let i = 0; i < lastLine.length; i += 1) {
+          const ch = lastLine[i];
+          if (ch !== '[' && ch !== '*') continue;
+          if (ch === '*' && i > 0 && !/[ \t]/.test(lastLine[i - 1])) continue;
+          const before = lastLine.slice(0, i);
+          if (isInsideInlineBacktick(before)) continue;
+          const candidateTail = fullText.slice(lineStart + i);
+          if (isPotentialMarkerTail(candidateTail)) {
+            // Hold back starting from the whitespace immediately preceding this marker.
+            let holdFrom = lineStart + i;
+            while (holdFrom > emittedLength && /[ \t\r\n]/.test(fullText[holdFrom - 1])) {
+              holdFrom -= 1;
+            }
+            return holdFrom;
+          }
+        }
+      }
+
+      // No marker in progress yet, but hold back trailing newlines/spaces (up to a few chars)
+      // so a subsequent `\n\n[OPTIONS:` doesn't leave stray blank lines in the live stream.
+      if (endNonWs < len && len - endNonWs <= 16) {
+        return endNonWs;
+      }
+      return len;
+    }
+
+    /**
+     * Stateful hold-back filter for streaming `text-delta` chunks.
+     * Strips a trailing `[OPTIONS: ...]` line cleanly without ever flashing raw markup.
+     */
+    function createOptionsStreamFilter() {
+      let fullText = '';
+      let emittedLength = 0;
+
+      return {
+        push(delta) {
+          if (typeof delta !== 'string' || delta.length === 0) return '';
+          fullText += delta;
+          const safeEnd = computeSafeEmitEnd(fullText, emittedLength);
+          if (safeEnd <= emittedLength) return '';
+          const out = fullText.slice(emittedLength, safeEnd);
+          emittedLength = safeEnd;
+          return out;
+        },
+        finish() {
+          const parsed = extractTrailingOptions(fullText);
+          const finalText = parsed.matched ? parsed.cleanText : fullText;
+          let flushDelta = '';
+          if (finalText.length > emittedLength) {
+            flushDelta = finalText.slice(emittedLength);
+            emittedLength = finalText.length;
+          }
+          return {
+            flushDelta,
+            finalText,
+            options: parsed.options,
+            matched: parsed.matched,
+          };
+        },
+        getRawText() {
+          return fullText;
+        },
+      };
+    }
+    function suggestionJoinSeparator(options, draft = '') {
+      const sample = `${draft} ${(Array.isArray(options) ? options.join(' ') : '')}`;
+      return CJK_RE.test(sample) ? '，' : ', ';
+    }
+
+    const SEP_SUFFIX_RE = /(?:[，,、]\s*|\s+)$/;
+
+    /**
+     * Infer which suggestion options are currently present at the tail of `draft`.
+     * Mirrors Kiro Crew's `T2(draft, options)` scanner while supporting both `，` and `, `.
+     */
+    function derivePickedOptions(draft, options) {
+      const list = Array.isArray(options) ? options.filter((o) => typeof o === 'string' && o) : [];
+      if (!draft || list.length === 0) return [];
+      const picked = [];
+      let rest = String(draft).trimEnd();
+      while (rest) {
+        const candidates = list
+          .filter((opt) => !picked.includes(opt) && (
+            rest === opt
+            || rest.endsWith(`，${opt}`)
+            || rest.endsWith(`, ${opt}`)
+            || rest.endsWith(`,${opt}`)
+          ))
+          .sort((a, b) => b.length - a.length);
+        const hit = candidates[0];
+        if (!hit) break;
+        picked.unshift(hit);
+        if (rest === hit) {
+          rest = '';
+          break;
+        }
+        const before = rest.slice(0, rest.length - hit.length);
+        rest = before.replace(/(?:[，,]\s*)$/, '');
+      }
+      return picked;
+    }
+
+    /**
+     * Toggle `option` into or out of `draft` while preserving any user-typed prefix.
+     * Returns `{ draft, picked }` where `picked` is the ordered array of selected options.
+     */
+    function toggleSuggestionInDraft(draft, pickedList, option, allOptions = []) {
+      const currentDraft = typeof draft === 'string' ? draft : '';
+      const prevPicked = Array.isArray(pickedList) ? pickedList.filter(Boolean) : [];
+      const sep = suggestionJoinSeparator(allOptions.length > 0 ? allOptions : [option], currentDraft);
+
+      // Compute user-typed prefix by peeling currently tracked picked options from the tail of `currentDraft`.
+      let prefix = currentDraft.trimEnd();
+      if (prevPicked.length > 0) {
+        const joinedVariants = [
+          prevPicked.join('，'),
+          prevPicked.join(', '),
+          prevPicked.join(sep),
+        ];
+        let stripped = false;
+        for (const joined of joinedVariants) {
+          if (prefix === joined) {
+            prefix = '';
+            stripped = true;
+            break;
+          }
+          if (prefix.endsWith(joined)) {
+            const head = prefix.slice(0, prefix.length - joined.length);
+            if (head === '' || SEP_SUFFIX_RE.test(head)) {
+              prefix = head.replace(SEP_SUFFIX_RE, '');
+              stripped = true;
+              break;
+            }
+          }
+        }
+        if (!stripped) {
+          // Fallback: peel individual tail items if user lightly edited spacing.
+          const inferred = derivePickedOptions(currentDraft, prevPicked);
+          if (inferred.length > 0) {
+            let rest = prefix;
+            for (let i = inferred.length - 1; i >= 0; i -= 1) {
+              const item = inferred[i];
+              if (rest === item) {
+                rest = '';
+              } else if (rest.endsWith(item)) {
+                rest = rest.slice(0, rest.length - item.length).replace(/(?:[，,]\s*)$/, '');
+              }
+            }
+            prefix = rest;
+          }
+        }
+      }
+
+      let nextPicked;
+      if (prevPicked.includes(option)) {
+        nextPicked = prevPicked.filter((item) => item !== option);
+      } else {
+        nextPicked = [...prevPicked, option];
+      }
+
+      const joinedNext = nextPicked.join(sep);
+      let nextDraft;
+      if (!prefix) {
+        nextDraft = joinedNext;
+      } else if (!joinedNext) {
+        nextDraft = prefix;
+      } else {
+        nextDraft = `${prefix}${sep}${joinedNext}`;
+      }
+
+      return { draft: nextDraft, picked: nextPicked };
+    }
+
     // ---- src/shared/locales.js ----
     const CLIENT_LOCALES = {
       zh: {
@@ -1032,6 +1389,24 @@ window.__ModuleLoader__.load({
         'edit.removeImageTooltip': '移除图片',
         'edit.imageLoading': '加载中…',
         'edit.imageFailed': '加载失败',
+        'edit.attachedItems': '已附带的图片与文件',
+        'edit.fileLabel': '文件',
+        'edit.removeFile': '移除文件 {name}',
+        'edit.removeFileTooltip': '移除文件',
+        'edit.addAttachment': '图片 / 文件',
+        'edit.addAttachmentTooltip': '添加图片或文件（也可直接粘贴或拖入）',
+        'edit.dropHint': '松开鼠标即可插入图片或文件',
+        'edit.directoryUnsupported': '暂不支持直接拖入文件夹，请选择具体图片或文件',
+        'suggestions.groupLabel': '后续提示建议',
+        'suggestions.sendNow': '立即发送',
+        'suggestions.dismiss': '收起建议',
+        'suggestions.tooltipInstant': '单击立即发送，Shift+单击可多选加入输入框',
+        'suggestions.tooltipAdd': '点击添加到输入框（双击以发送）',
+        'suggestions.tooltipRemove': '点击从输入框移除（双击以发送）',
+        'suggestions.tooltipArrow': '↑ 立即发送',
+        'suggestions.tooltipTab': '按 Tab 填入',
+        'suggestions.settingTitle': '提示建议',
+        'suggestions.settingDesc': 'Agent 完成回复后显示可继续追问的建议。',
         'find.placeholder': '在当前会话中搜索… (按 Enter 查找)',
         'find.noMatches': '无结果',
         'find.prev': '上一处 (Shift+Enter)',
@@ -1168,6 +1543,24 @@ window.__ModuleLoader__.load({
         'edit.removeImageTooltip': 'Remove image',
         'edit.imageLoading': 'Loading…',
         'edit.imageFailed': 'Failed',
+        'edit.attachedItems': 'Attached images and files',
+        'edit.fileLabel': 'File',
+        'edit.removeFile': 'Remove file {name}',
+        'edit.removeFileTooltip': 'Remove file',
+        'edit.addAttachment': 'Image / File',
+        'edit.addAttachmentTooltip': 'Add images or files (or paste / drop directly)',
+        'edit.dropHint': 'Drop images or files to attach',
+        'edit.directoryUnsupported': 'Folders are not supported here; please pick individual images or files',
+        'suggestions.groupLabel': 'Follow-up suggestions',
+        'suggestions.sendNow': 'Send now',
+        'suggestions.dismiss': 'Dismiss suggestions',
+        'suggestions.tooltipInstant': 'Click to send instantly, Shift+Click to select multiple',
+        'suggestions.tooltipAdd': 'Click to add to input (double-click to send)',
+        'suggestions.tooltipRemove': 'Click to remove from input (double-click to send)',
+        'suggestions.tooltipArrow': '↑ sends now',
+        'suggestions.tooltipTab': 'Tab to fill',
+        'suggestions.settingTitle': 'Prompt suggestions',
+        'suggestions.settingDesc': 'Show follow-up prompt suggestions after the Agent finishes replying.',
         'find.placeholder': 'Find in conversation… (Enter)',
         'find.noMatches': 'No results',
         'find.prev': 'Previous match (Shift+Enter)',
@@ -2400,6 +2793,130 @@ window.__ModuleLoader__.load({
       background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-card-fill, transparent));
       box-shadow: var(--dsw-elevation-panel, 0 6px 20px rgba(0, 0, 0, 0.16));
       box-sizing: border-box;
+      transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+    }
+
+    .dsh-side-user-editor--dragover {
+      border-style: dashed;
+      border-color: var(--dsw-alias-state-business-primary, #4176e6);
+      background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 9%, var(--dsw-alias-bg-layer-2, transparent));
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 24%, transparent);
+    }
+
+    .dsh-side-edit-drop-banner {
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 14%, transparent);
+      color: var(--dsw-alias-state-business-primary, #4176e6);
+      font-size: 12px;
+      font-weight: 500;
+      text-align: center;
+    }
+
+    .dsh-side-edit-file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 240px;
+      height: 44px;
+      padding: 0 8px 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+      background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.08));
+      color: var(--dsw-alias-label-primary, inherit);
+      box-sizing: border-box;
+    }
+
+    .dsh-side-edit-file-icon {
+      flex-shrink: 0;
+      color: var(--dsw-alias-label-secondary, inherit);
+    }
+
+    .dsh-side-edit-file-info {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      flex: 1;
+      gap: 1px;
+    }
+
+    .dsh-side-edit-file-name {
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.25;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dsh-side-edit-file-meta {
+      font-size: 10.5px;
+      line-height: 1.2;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      white-space: nowrap;
+    }
+
+    .dsh-side-edit-file-remove {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      cursor: pointer;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+
+    .dsh-side-edit-file-remove:hover:not(:disabled) {
+      background: var(--dsw-alias-interactive-bg-hover-danger, rgba(239, 68, 68, 0.14));
+      color: var(--dsw-alias-state-error-primary, #ef4444);
+    }
+
+    .dsh-side-edit-file-remove:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .dsh-side-user-editor-tools {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      flex: 1 1 12rem;
+      min-width: 0;
+    }
+
+    .dsh-side-edit-attach-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24));
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+    }
+
+    .dsh-side-edit-attach-btn:hover:not(:disabled) {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+      border-color: var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.36));
+      color: var(--dsw-alias-label-primary, inherit);
+    }
+
+    .dsh-side-edit-attach-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
     }
 
     .dsh-side-edit-images {
@@ -2594,6 +3111,26 @@ window.__ModuleLoader__.load({
       margin: 0;
       accent-color: var(--dsw-alias-state-business-primary, #4176e6);
       cursor: pointer;
+    }
+
+    .dsh-side-user-skill-popover {
+      z-index: 1340;
+      border-radius: 12px;
+      border: 1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.24));
+      background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, #232326));
+      box-shadow: var(--dsw-elevation-prominent, 0 10px 30px rgba(0, 0, 0, 0.34));
+      padding: 4px;
+      box-sizing: border-box;
+    }
+
+    .dsh-side-user-skill-popover .dsh-side-user-skill-status {
+      padding: 6px 8px;
+    }
+
+    .dsh-side-user-skill-popover .dsh-side-user-skill-list {
+      border: none;
+      border-radius: 8px;
+      max-height: min(240px, 34vh);
     }
 
     .dsh-side-user-skill-list {
@@ -3164,6 +3701,426 @@ window.__ModuleLoader__.load({
 
     .dsh-side-assistant-insert-btn--done {
       color: var(--dsw-alias-state-success-primary, #16a34a);
+    }
+
+    /* Prompt Suggestions Liquid Glass: Light = Scheme H (Obsidian Champagne), Dark = Scheme F (Aurora Prism) */
+    @keyframes dsh-side-chip-hop {
+      from { opacity: 0; transform: translateY(6px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    .dsh-side-suggestions-bar {
+      box-sizing: border-box;
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: calc(100% - var(--dsh-composer-side-clearance, 0px) - var(--dsh-composer-side-clearance, 0px));
+      max-width: var(--dsh-composer-card-max-width, 100%);
+      margin: 0 auto 6px;
+      padding: 2px 2px 0;
+    }
+
+    .dsh-side-suggestions-rail {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .dsh-side-suggestion-chip {
+      /* Light Mode -> Scheme H: Obsidian Champagne Liquid Glass */
+      --lg-tint: linear-gradient(180deg, rgba(255, 253, 249, 0.9), rgba(248, 244, 236, 0.76));
+      --lg-border-bg: linear-gradient(135deg, rgba(160, 128, 78, 0.3), rgba(120, 96, 60, 0.16), rgba(188, 154, 96, 0.24));
+      --lg-edge: rgba(255, 253, 248, 0.8);
+      --lg-band: rgba(255, 255, 255, 0.96);
+      --lg-hairline: rgba(120, 96, 60, 0.14);
+      --lg-glow-top: rgba(255, 255, 255, 0.92);
+      --lg-glow-bottom: rgba(248, 240, 224, 0.45);
+      --lg-inner-depth: rgba(90, 70, 40, 0.045);
+      position: relative;
+      isolation: isolate;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: min(320px, 100%);
+      min-height: 32px;
+      padding: 5px 13px;
+      border-radius: 11px;
+      border: none;
+      background: transparent;
+      box-shadow: 0 2px 9px rgba(90, 70, 40, 0.08), 0 0.5px 1.5px rgba(90, 70, 40, 0.07);
+      color: #3a342c;
+      font: inherit;
+      font-size: clamp(12.5px, calc(var(--dsh-content-font-size, 14px) * 0.86), 13.5px);
+      font-weight: 450;
+      line-height: 1.35;
+      cursor: pointer;
+      user-select: none;
+      box-sizing: border-box;
+      animation: dsh-side-chip-hop 260ms cubic-bezier(0.34, 1.45, 0.64, 1) both;
+      transition: color 140ms ease, box-shadow 150ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .dsh-side-lg-frost-core {
+      background: var(--lg-tint);
+      transition: background 150ms ease;
+    }
+
+    .dsh-side-lg-border {
+      padding: 1px;
+      background: var(--lg-border-bg);
+      box-sizing: border-box;
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+    }
+
+    .dsh-side-lg-rim {
+      box-shadow:
+        inset 1px 0 0 var(--lg-edge),
+        inset -1px 0 0 var(--lg-edge),
+        inset 0 1px 0 var(--lg-band),
+        inset 0 -1px 0 var(--lg-band),
+        inset 0 3px 4px -1.5px var(--lg-glow-top),
+        inset 0 -3px 4px -1.5px var(--lg-glow-bottom),
+        inset 0 0 5px var(--lg-inner-depth);
+    }
+
+    .dsh-side-lg-band {
+      background: linear-gradient(
+        to bottom,
+        var(--lg-band) 0px,
+        var(--lg-band) 2px,
+        color-mix(in srgb, var(--lg-band) 36%, transparent) 7px,
+        transparent 15px,
+        transparent calc(100% - 15px),
+        color-mix(in srgb, var(--lg-band) 32%, transparent) calc(100% - 7px),
+        var(--lg-band) calc(100% - 2px),
+        var(--lg-band) 100%
+      );
+    }
+
+    .dsh-side-suggestion-chip:hover:not(:disabled) {
+      --lg-tint: linear-gradient(180deg, rgba(255, 254, 251, 0.96), rgba(250, 245, 235, 0.88));
+      --lg-border-bg: linear-gradient(135deg, rgba(188, 146, 78, 0.52), rgba(140, 110, 62, 0.34), rgba(206, 166, 98, 0.48));
+      --lg-glow-top: rgba(255, 255, 255, 0.98);
+      box-shadow: 0 4px 14px rgba(90, 70, 40, 0.13), 0 0.5px 1.5px rgba(90, 70, 40, 0.1);
+      color: #1f1b16;
+      transform: translateY(-0.5px);
+    }
+
+    .dsh-side-suggestion-chip:active:not(:disabled) {
+      transform: scale(0.985);
+    }
+
+    /* Dark Mode -> Scheme F: Aurora Prism Liquid Glass (chromatic dispersion rim) */
+    body[data-ds-dark-theme] .dsh-side-suggestion-chip {
+      --lg-tint: linear-gradient(180deg, rgba(34, 36, 46, 0.72), rgba(22, 23, 31, 0.8));
+      --lg-border-bg: linear-gradient(135deg, rgba(147, 197, 253, 0.42), rgba(196, 181, 253, 0.36), rgba(103, 232, 249, 0.32), rgba(255, 255, 255, 0.14));
+      --lg-edge: rgba(255, 255, 255, 0.1);
+      --lg-band: rgba(216, 228, 255, 0.28);
+      --lg-glow-top: rgba(255, 255, 255, 0.16);
+      --lg-glow-bottom: rgba(147, 197, 253, 0.08);
+      --lg-inner-depth: rgba(0, 0, 0, 0.26);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+      color: #e2e6ef;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-chip:hover:not(:disabled) {
+      --lg-tint: linear-gradient(180deg, rgba(42, 45, 58, 0.8), rgba(26, 28, 39, 0.86));
+      --lg-border-bg: linear-gradient(135deg, rgba(147, 197, 253, 0.65), rgba(196, 181, 253, 0.58), rgba(103, 232, 249, 0.54), rgba(255, 255, 255, 0.24));
+      --lg-band: rgba(224, 236, 255, 0.42);
+      --lg-glow-top: rgba(255, 255, 255, 0.22);
+      box-shadow: 0 5px 18px rgba(0, 0, 0, 0.46), 0 0 12px rgba(129, 140, 248, 0.14);
+      color: #ffffff;
+    }
+
+    .dsh-side-suggestion-chip--split {
+      padding: 0;
+      gap: 0;
+      cursor: default;
+    }
+
+    /* Picked (Shift multi-select): Light = Scheme H (Deep Obsidian Champagne), Dark = Scheme F (Aurora Prism Indigo) */
+    .dsh-side-suggestion-chip--picked {
+      --lg-tint: linear-gradient(180deg, rgba(36, 31, 24, 0.9), rgba(18, 15, 12, 0.95));
+      --lg-border-bg: linear-gradient(135deg, rgba(236, 198, 132, 0.86), rgba(196, 154, 84, 0.72), rgba(245, 214, 156, 0.82));
+      --lg-edge: rgba(253, 230, 184, 0.18);
+      --lg-band: rgba(253, 230, 184, 0.36);
+      --lg-glow-top: rgba(253, 230, 184, 0.24);
+      --lg-glow-bottom: rgba(236, 198, 132, 0.1);
+      --lg-inner-depth: rgba(0, 0, 0, 0.36);
+      box-shadow: 0 5px 16px rgba(28, 23, 18, 0.28), 0 1px 3px rgba(28, 23, 18, 0.22);
+      color: #fffaf0;
+      font-weight: 500;
+    }
+
+    .dsh-side-suggestion-chip--picked:hover {
+      --lg-tint: linear-gradient(180deg, rgba(44, 38, 29, 0.93), rgba(22, 18, 14, 0.97));
+      --lg-border-bg: linear-gradient(135deg, rgba(248, 216, 154, 0.95), rgba(214, 172, 98, 0.85), rgba(253, 230, 184, 0.92));
+      --lg-band: rgba(253, 230, 184, 0.48);
+      --lg-glow-top: rgba(253, 230, 184, 0.32);
+      box-shadow: 0 6px 18px rgba(28, 23, 18, 0.34), 0 1px 3px rgba(28, 23, 18, 0.26);
+      color: #fffdf7;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-chip--picked {
+      --lg-tint: linear-gradient(135deg, rgba(35, 33, 76, 0.88), rgba(22, 38, 68, 0.92));
+      --lg-border-bg: linear-gradient(135deg, rgba(125, 211, 252, 0.88), rgba(192, 132, 252, 0.88), rgba(129, 140, 248, 0.88));
+      --lg-edge: rgba(196, 181, 253, 0.22);
+      --lg-band: rgba(224, 231, 255, 0.42);
+      --lg-glow-top: rgba(255, 255, 255, 0.26);
+      --lg-glow-bottom: rgba(125, 211, 252, 0.14);
+      --lg-inner-depth: rgba(0, 0, 0, 0.28);
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.32), 0 0 14px rgba(168, 85, 247, 0.2);
+      color: #ffffff;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-chip--picked:hover {
+      --lg-tint: linear-gradient(135deg, rgba(44, 41, 94, 0.92), rgba(27, 46, 82, 0.95));
+      --lg-border-bg: linear-gradient(135deg, rgba(165, 243, 252, 0.96), rgba(216, 180, 254, 0.96), rgba(165, 180, 252, 0.96));
+      --lg-band: rgba(238, 242, 255, 0.56);
+      --lg-glow-top: rgba(255, 255, 255, 0.34);
+      box-shadow: 0 7px 22px rgba(99, 102, 241, 0.4), 0 0 16px rgba(168, 85, 247, 0.28);
+      color: #ffffff;
+    }
+
+    .dsh-side-suggestion-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 auto;
+      padding: 5px 11px;
+      border: none;
+      border-radius: 11px 0 0 11px;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      line-height: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .dsh-side-suggestion-check {
+      flex-shrink: 0;
+      color: #f3c978;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-check {
+      color: #a5f3fc;
+    }
+
+    .dsh-side-suggestion-text {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .dsh-side-suggestion-send {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      align-self: stretch;
+      width: 28px;
+      padding: 0;
+      border: none;
+      border-radius: 0 11px 11px 0;
+      border-left: 1px solid rgba(120, 96, 60, 0.16);
+      background: transparent;
+      color: #786852;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background-color 110ms ease, color 110ms ease;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-send {
+      border-left-color: rgba(255, 255, 255, 0.12);
+      color: #9ca3af;
+    }
+
+    .dsh-side-suggestion-chip--picked .dsh-side-suggestion-send {
+      border-left-color: rgba(243, 201, 120, 0.28);
+      color: #fde6b8;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-chip--picked .dsh-side-suggestion-send {
+      border-left-color: rgba(255, 255, 255, 0.22);
+      color: #e0e7ff;
+    }
+
+    .dsh-side-suggestion-send:hover:not(:disabled) {
+      background: rgba(120, 96, 60, 0.1);
+      color: #2c2418;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-send:hover:not(:disabled),
+    .dsh-side-suggestion-chip--picked .dsh-side-suggestion-send:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+
+    .dsh-side-suggestion-send:disabled,
+    .dsh-side-suggestion-main:disabled,
+    .dsh-side-suggestion-chip:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .dsh-side-suggestions-dismiss {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      cursor: pointer;
+      opacity: 0.7;
+      transition: background-color 110ms ease, color 110ms ease, opacity 110ms ease;
+    }
+
+    .dsh-side-suggestions-dismiss:hover {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.14));
+      color: var(--dsw-alias-label-primary, inherit);
+      opacity: 1;
+    }
+
+    .dsh-side-suggestion-tooltip {
+      position: fixed;
+      z-index: 1360;
+      max-width: min(340px, calc(100vw - 24px));
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid rgba(15, 17, 21, 0.12);
+      background: rgba(255, 255, 255, 0.86);
+      -webkit-backdrop-filter: blur(16px) saturate(150%);
+      backdrop-filter: blur(16px) saturate(150%);
+      color: var(--dsw-alias-label-primary, #f4f4f5);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.9),
+        0 10px 28px rgba(15, 17, 21, 0.14);
+      pointer-events: none;
+      word-break: break-word;
+      white-space: pre-wrap;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-suggestion-tooltip {
+      border-color: rgba(255, 255, 255, 0.16);
+      background: rgba(30, 32, 38, 0.84);
+      color: #f4f4f5;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .dsh-side-suggestion-tooltip-title {
+      font-size: 12.5px;
+      line-height: 1.4;
+      font-weight: 500;
+      color: var(--dsw-alias-label-primary, inherit);
+    }
+
+    .dsh-side-suggestion-tooltip-hint {
+      margin-top: 3px;
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--dsw-alias-label-tertiary, inherit);
+    }
+
+    /* General Settings row for Prompt Suggestions toggle */
+    .dsh-side-settings-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 0;
+    }
+
+    .dsh-side-settings-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .dsh-side-settings-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.2));
+      background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.08));
+      color: var(--dsw-alias-label-secondary, inherit);
+      flex-shrink: 0;
+    }
+
+    .dsh-side-settings-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .dsh-side-settings-title {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--dsw-alias-label-primary, inherit);
+      line-height: 1.35;
+    }
+
+    .dsh-side-settings-desc {
+      font-size: 12.5px;
+      color: var(--dsw-alias-label-secondary, inherit);
+      line-height: 1.4;
+    }
+
+    .dsh-side-switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      width: 38px;
+      height: 22px;
+      padding: 2px;
+      border: 1px solid var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.3));
+      border-radius: 999px;
+      background: var(--dsw-alias-bg-layer-1, rgba(128, 128, 128, 0.25));
+      cursor: pointer;
+      flex-shrink: 0;
+      box-sizing: border-box;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .dsh-side-switch--on {
+      border-color: transparent;
+      background: var(--dsw-alias-state-business-primary, #4176e6);
+    }
+
+    .dsh-side-switch-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+      transform: translateX(0);
+      transition: transform 140ms ease;
+    }
+
+    .dsh-side-switch--on .dsh-side-switch-thumb {
+      transform: translateX(16px);
     }
     `;
 
@@ -5106,6 +6063,58 @@ window.__ModuleLoader__.load({
     const LOCAL_CACHE_PREFIX = 'dsh-side.v1.bundle.';
     const ALL_SIDE_CHAT_IDS_KEY = 'dsh-side.v1.allSideChatIds';
     const ATTACH_VISUAL_IMAGES_KEY = 'dsh-side.v1.attachVisualImages';
+    const PROMPT_SUGGESTIONS_ENABLED_KEY = 'dsh-side.v1.promptSuggestionsEnabled';
+    const SUPPORTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+    function readPromptSuggestionsPref() {
+      try {
+        const raw = window.localStorage.getItem(PROMPT_SUGGESTIONS_ENABLED_KEY);
+        if (raw === '0' || raw === 'false') return false;
+      } catch {
+        // Ignore storage errors.
+      }
+      return true;
+    }
+
+    function writePromptSuggestionsPref(enabled) {
+      try {
+        window.localStorage.setItem(PROMPT_SUGGESTIONS_ENABLED_KEY, enabled ? '1' : '0');
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+
+    function resolveImageMediaTypeFromFile(mediaType, name) {
+      const normalized = typeof mediaType === 'string' ? mediaType.trim().toLowerCase() : '';
+      if (SUPPORTED_IMAGE_MEDIA_TYPES.has(normalized)) return normalized;
+      if (normalized === 'image/jpg') return 'image/jpeg';
+      const ext = typeof name === 'string' ? name.toLowerCase().split('.').pop() : '';
+      switch (ext) {
+        case 'png': return 'image/png';
+        case 'jpg':
+        case 'jpeg': return 'image/jpeg';
+        case 'webp': return 'image/webp';
+        case 'gif': return 'image/gif';
+        default: return '';
+      }
+    }
+
+    async function readBlobAsUint8Array(blob) {
+      if (!blob) throw new Error('Attachment data is unavailable');
+      if (blob instanceof Uint8Array) return blob;
+      if (typeof blob.arrayBuffer === 'function') {
+        return new Uint8Array(await blob.arrayBuffer());
+      }
+      if (typeof FileReader === 'function') {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(new Uint8Array(reader.result));
+          reader.onerror = () => reject(reader.error || new Error('Failed to read attachment bytes'));
+          reader.readAsArrayBuffer(blob);
+        });
+      }
+      throw new Error('Unable to read attachment bytes in this runtime');
+    }
 
     function readAttachVisualImagesPref() {
       try {
@@ -5173,6 +6182,8 @@ window.__ModuleLoader__.load({
         sideChats: [],
         forkInfo: null,
         hiddenTurns: [],
+        promptSuggestions: null,
+        settings: null,
       };
     }
     function resolveActiveLocaleCode(ctx) {
@@ -5213,6 +6224,7 @@ window.__ModuleLoader__.load({
         this.discardedSideChatIds = new Set();
         this.supportsNativeSideOrigin = true;
         this.attachVisualImages = readAttachVisualImagesPref();
+        this.promptSuggestionsEnabled = readPromptSuggestionsPref();
         this.visualBaseSnapshots = new Map();
         this.visualThumbsByAnnotationId = new Map();
         this.localVisualMetaByAnnotationId = new Map();
@@ -5408,6 +6420,71 @@ window.__ModuleLoader__.load({
         this._notify();
       }
 
+      getPromptSuggestionsEnabled() {
+        return this.promptSuggestionsEnabled !== false;
+      }
+
+      async setPromptSuggestionsEnabled(enabled) {
+        const next = Boolean(enabled);
+        this.promptSuggestionsEnabled = next;
+        writePromptSuggestionsPref(next);
+        this._notify();
+        try {
+          await this._post({ action: 'settings.update', promptSuggestionsEnabled: next });
+        } catch {
+          // Keep local preference even if host is momentarily unavailable.
+        }
+        return next;
+      }
+
+      getPromptSuggestions(sessionId) {
+        if (!sessionId || !this.getPromptSuggestionsEnabled()) return null;
+        const bundle = this.getBundle(sessionId);
+        const entry = bundle?.promptSuggestions;
+        if (!entry || !Array.isArray(entry.options) || entry.options.length === 0) return null;
+        return entry;
+      }
+
+      async clearPromptSuggestions(sessionId) {
+        if (!sessionId) return;
+        const current = this.getBundle(sessionId);
+        if (current?.promptSuggestions) {
+          this._setBundle(sessionId, { ...current, promptSuggestions: null });
+        }
+        try {
+          await this._post({ action: 'suggestions.clear', sessionId });
+        } catch {
+          // Best-effort clear on host.
+        }
+      }
+
+      async sendSuggestionNow(sessionId, text) {
+        const trimmed = typeof text === 'string' ? text.trim() : '';
+        if (!sessionId || !trimmed) return false;
+        const current = this.getBundle(sessionId);
+        if (current?.promptSuggestions) {
+          this._setBundle(sessionId, { ...current, promptSuggestions: null });
+        }
+        const convService = this.conversation || (typeof this.ctx.get === 'function' ? this.ctx.get('conversation') : null);
+        const binding = this.ctx.sessions?.binding?.(sessionId);
+        if (convService && typeof convService.sendSession === 'function' && binding?.session) {
+          const outcome = await convService.sendSession(binding.session, trimmed, [], 'queue');
+          if (outcome && outcome.kind === 'success') {
+            void this._post({ action: 'suggestions.clear', sessionId }).catch(() => {});
+            return true;
+          }
+          return false;
+        }
+        if (binding?.session && typeof binding.session.prompt === 'function') {
+          const res = await binding.session.prompt([{ type: 'text', text: trimmed }], 'queue');
+          if (res && res.ok) {
+            void this._post({ action: 'suggestions.clear', sessionId }).catch(() => {});
+            return true;
+          }
+        }
+        return false;
+      }
+
       saveVisualBaseSnapshot(groupKey, snapshot) {
         if (!groupKey || !snapshot) return;
         this.visualBaseSnapshots.set(groupKey, snapshot);
@@ -5515,9 +6592,13 @@ window.__ModuleLoader__.load({
       _setBundle(sessionId, bundle) {
         if (!sessionId) return;
         const hydrated = this._mergeLocalVisualMeta(bundle);
+        if (hydrated?.settings && typeof hydrated.settings.promptSuggestionsEnabled === 'boolean') {
+          this.promptSuggestionsEnabled = hydrated.settings.promptSuggestionsEnabled;
+          writePromptSuggestionsPref(this.promptSuggestionsEnabled);
+        }
         if (sessionId === '__global__' && Array.isArray(hydrated?.allSideChatIds)) {
           this.globalHydrated = true;
-          const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.promotedSideChatIds.has(id) && !this.discardedSideChatIds.has(id)));
+          const authoritative = new Set(hydrated.allSideChatIds.filter((id) => typeof id === 'string' && id && !this.discardedSideChatIds.has(id)));
           this.knownSideChatIds = authoritative;
           writeAllSideChatIds(this.knownSideChatIds);
         } else {
@@ -6144,65 +7225,168 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async _prepareKeptImageParts(sessionId, session, keptImages) {
-        if (typeof session.readAttachment !== 'function') {
-          throw new Error('Session attachment reader unavailable');
+      async _fetchSessionFileBlob(sessionId, attachment) {
+        const attachmentId = attachment?.attachmentId;
+        if (!attachmentId) {
+          throw new Error('File attachment metadata is incomplete');
         }
+        const res = await fetch(
+          `.${API_PATH}?action=attachment.readFile&sessionId=${encodeURIComponent(sessionId)}&attachmentId=${encodeURIComponent(attachmentId)}`,
+          { method: 'GET', credentials: 'same-origin' },
+        );
+        if (!res.ok) {
+          let msg = `Failed to read file attachment (HTTP ${res.status})`;
+          try {
+            const json = await res.json();
+            if (json?.error?.message) msg = json.error.message;
+          } catch { /* ignore */ }
+          throw new Error(msg);
+        }
+        if (typeof res.blob === 'function') {
+          return res.blob();
+        }
+        const buf = await res.arrayBuffer();
+        return new Blob([buf], { type: 'application/octet-stream' });
+      }
+
+      async _prepareEditedAttachmentParts(sessionId, session, items) {
         const uploader = this.fileUpload
           || (typeof this.ctx.get === 'function' ? this.ctx.get('fileUpload') : this.ctx.fileUpload);
         const snap = typeof session.getSnapshot === 'function' ? session.getSnapshot() : null;
         const isSubagent = Boolean(snap?.subagent);
-        const canUpload = !isSubagent
+        const canUploadImage = !isSubagent
           && Boolean(uploader && typeof uploader.uploadImage === 'function')
           && typeof Blob === 'function';
+        const canUploadFile = !isSubagent
+          && Boolean(uploader && typeof uploader.upload === 'function');
 
         const parts = [];
-        for (const attachment of keptImages) {
-          const readRes = await session.readAttachment(attachment);
-          if (!readRes?.ok || !readRes.value?.data) {
-            throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const kind = item.kind === 'file' ? 'file' : 'image';
+          const source = item.source === 'new' ? 'new' : 'existing';
+
+          if (kind === 'image' && source === 'existing') {
+            const attachment = item.attachment || item;
+            if (typeof session.readAttachment !== 'function') {
+              throw new Error('Session attachment reader unavailable');
+            }
+            const readRes = await session.readAttachment(attachment);
+            if (!readRes?.ok || !readRes.value?.data) {
+              throw new Error(readRes?.error?.message || 'Failed to read image attachment');
+            }
+            const bytes = readRes.value.data;
+            const resolved = readRes.value.attachment || attachment;
+            const mediaType = resolved.mediaType || attachment.mediaType;
+            const rawName = attachment.name ?? resolved.name;
+            const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+            if (canUploadImage) {
+              const blob = new Blob([bytes], { type: mediaType });
+              const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+              if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+                throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+              }
+              parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+            } else {
+              parts.push({
+                type: 'image',
+                mediaType,
+                data: uint8ArrayToBase64(bytes),
+                ...(name ? { name } : {}),
+              });
+            }
+            continue;
           }
-          const bytes = readRes.value.data;
-          const resolved = readRes.value.attachment || attachment;
-          const mediaType = resolved.mediaType || attachment.mediaType;
-          const rawName = attachment.name ?? resolved.name;
-          const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
-          if (canUpload) {
-            const blob = new Blob([bytes], { type: mediaType });
-            const uploadRes = await uploader.uploadImage(sessionId, blob, mediaType, name);
+
+          if (kind === 'image' && source === 'new') {
+            const file = item.file;
+            if (!file) throw new Error('Image file is unavailable');
+            const rawName = item.name ?? file.name;
+            const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+            const mediaType = resolveImageMediaTypeFromFile(item.mediaType || file.type, name);
+            if (!mediaType) {
+              if (canUploadFile) {
+                const uploadRes = await uploader.upload(sessionId, file, name);
+                if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+                  throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
+                }
+                parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+                continue;
+              }
+              throw new Error(`Unsupported image media type: ${file.type || name || '(unknown)'}`);
+            }
+            if (canUploadImage) {
+              const uploadRes = await uploader.uploadImage(sessionId, file, mediaType, name);
+              if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+                throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+              }
+              parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
+            } else {
+              const bytes = await readBlobAsUint8Array(file);
+              parts.push({
+                type: 'image',
+                mediaType,
+                data: uint8ArrayToBase64(bytes),
+                ...(name ? { name } : {}),
+              });
+            }
+            continue;
+          }
+
+          if (kind === 'file' && source === 'existing') {
+            const attachment = item.attachment || item;
+            if (!canUploadFile) {
+              throw new Error('File attachments are unavailable for this session');
+            }
+            const blob = await this._fetchSessionFileBlob(sessionId, attachment);
+            const name = typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : undefined;
+            const uploadRes = await uploader.upload(sessionId, blob, name);
             if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
-              throw new Error(uploadRes?.error?.message || 'Failed to upload image attachment');
+              throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
             }
             parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
-          } else {
-            parts.push({
-              type: 'image',
-              mediaType,
-              data: uint8ArrayToBase64(bytes),
-              ...(name ? { name } : {}),
-            });
+            continue;
+          }
+
+          if (kind === 'file' && source === 'new') {
+            const file = item.file;
+            if (!file) throw new Error('File attachment is unavailable');
+            if (!canUploadFile) {
+              throw new Error('File attachments are unavailable for this session');
+            }
+            const rawName = item.name ?? file.name;
+            const name = typeof rawName === 'string' && rawName !== '' ? rawName : undefined;
+            const uploadRes = await uploader.upload(sessionId, file, name);
+            if (!uploadRes?.ok || !uploadRes.value?.receiptId) {
+              throw new Error(uploadRes?.error?.message || 'Failed to upload file attachment');
+            }
+            parts.push({ type: 'file', receiptId: uploadRes.value.receiptId });
           }
         }
         return parts;
       }
 
-      async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [] }) {
+      async rewindAndResend(sessionId, { targetSeq, targetTurn, newText, notifyLlm, keptImages = [], attachments = null }) {
         const trimmed = typeof newText === 'string' ? newText.trim() : '';
-        const images = Array.isArray(keptImages)
-          ? keptImages.filter((item) => item && typeof item === 'object')
-          : [];
-        if (!sessionId || (!trimmed && images.length === 0)) {
+        const normalizedAttachments = Array.isArray(attachments)
+          ? attachments.filter((item) => item && typeof item === 'object')
+          : (Array.isArray(keptImages)
+            ? keptImages
+              .filter((item) => item && typeof item === 'object')
+              .map((attachment) => ({ kind: 'image', source: 'existing', attachment }))
+            : []);
+        if (!sessionId || (!trimmed && normalizedAttachments.length === 0)) {
           throw new Error('Message content must not be empty');
         }
 
         const binding = this.ctx.sessions?.binding?.(sessionId);
-        let imageParts = [];
-        if (images.length > 0) {
+        let attachmentParts = [];
+        if (normalizedAttachments.length > 0) {
           if (!binding?.session || typeof binding.session.prompt !== 'function') {
             throw new Error('Session binding unavailable');
           }
-          // Read/stage kept images BEFORE rewinding so a read/upload failure never drops the original turn.
-          imageParts = await this._prepareKeptImageParts(sessionId, binding.session, images);
+          // Read/stage all kept & newly inserted attachments BEFORE rewinding so a failure never drops the original turn.
+          attachmentParts = await this._prepareEditedAttachmentParts(sessionId, binding.session, normalizedAttachments);
         }
 
         let result;
@@ -6231,13 +7415,14 @@ window.__ModuleLoader__.load({
         this._setBundle(sessionId, {
           ...current,
           hiddenTurns: mergedHidden,
+          promptSuggestions: null,
         });
 
         const activeBinding = this.ctx.sessions?.binding?.(sessionId) || binding;
-        if (imageParts.length > 0) {
+        if (attachmentParts.length > 0) {
           if (activeBinding?.session && typeof activeBinding.session.prompt === 'function') {
             const promptContent = [
-              ...imageParts,
+              ...attachmentParts,
               ...(trimmed ? [{ type: 'text', text: trimmed }] : []),
             ];
             const promptRes = await activeBinding.session.prompt(promptContent, 'queue');
@@ -9230,6 +10415,94 @@ window.__ModuleLoader__.load({
     }
 
     // ---- src/client/editable-user-node.js ----
+    const ACCEPTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    function inferEditableImageMediaType(file) {
+      if (!file || typeof file !== 'object') return '';
+      const rawType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
+      if (ACCEPTED_IMAGE_MEDIA_TYPES.has(rawType)) return rawType;
+      if (rawType === 'image/jpg') return 'image/jpeg';
+      const name = typeof file.name === 'string' ? file.name.trim().toLowerCase() : '';
+      const dot = name.lastIndexOf('.');
+      if (dot < 0) return '';
+      const ext = name.slice(dot + 1);
+      switch (ext) {
+        case 'png': return 'image/png';
+        case 'jpg':
+        case 'jpeg': return 'image/jpeg';
+        case 'webp': return 'image/webp';
+        case 'gif': return 'image/gif';
+        default: return '';
+      }
+    }
+    function extractFilesFromDataTransfer(transfer) {
+      const files = [];
+      let skippedDirectories = 0;
+      if (!transfer || typeof transfer !== 'object') {
+        return { files, skippedDirectories };
+      }
+      const items = transfer.items;
+      if (items && typeof items.length === 'number' && items.length > 0) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (!item || item.kind !== 'file') continue;
+          if (typeof item.webkitGetAsEntry === 'function') {
+            try {
+              if (item.webkitGetAsEntry()?.isDirectory === true) {
+                skippedDirectories += 1;
+                continue;
+              }
+            } catch {
+              // Ignore webkitGetAsEntry errors on unsupported runtimes.
+            }
+          }
+          const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+          if (file) files.push(file);
+        }
+        if (files.length > 0 || skippedDirectories > 0) {
+          return { files, skippedDirectories };
+        }
+      }
+      const fileList = transfer.files;
+      if (fileList && typeof fileList.length === 'number' && fileList.length > 0) {
+        for (let i = 0; i < fileList.length; i += 1) {
+          const file = fileList[i];
+          if (file) files.push(file);
+        }
+      }
+      return { files, skippedDirectories };
+    }
+
+    function hasFilesInTransfer(transfer) {
+      if (!transfer || typeof transfer !== 'object') return false;
+      const types = transfer.types;
+      if (types) {
+        if (typeof types.includes === 'function' && types.includes('Files')) return true;
+        if (typeof types.contains === 'function' && types.contains('Files')) return true;
+        if (typeof types.length === 'number') {
+          for (let i = 0; i < types.length; i += 1) {
+            if (types[i] === 'Files') return true;
+          }
+        }
+      }
+      return Boolean(transfer.files && transfer.files.length > 0);
+    }
+
+    function formatAttachmentBytes(bytes) {
+      const n = Number(bytes);
+      if (!Number.isFinite(n) || n < 0) return '';
+      if (n < 1024) return `${Math.round(n)} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(n >= 10 * 1024 ? 0 : 1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+    }
+
+    function extractFileExt(name) {
+      if (typeof name !== 'string') return '';
+      const base = name.split(/[\\/]/).pop() || '';
+      const dot = base.lastIndexOf('.');
+      if (dot <= 0 || dot === base.length - 1) return '';
+      return base.slice(dot + 1).toUpperCase().slice(0, 8);
+    }
+
     function extractContentParts(content) {
       const texts = [];
       const attachments = [];
@@ -9261,6 +10534,32 @@ window.__ModuleLoader__.load({
       }
       return items;
     }
+    function extractEditableAttachments(content) {
+      const items = [];
+      const list = Array.isArray(content) ? content : [];
+      for (let i = 0; i < list.length; i += 1) {
+        const block = list[i];
+        if (!block || typeof block !== 'object') continue;
+        if (block.type === 'image' && block.attachment !== undefined) {
+          const attId = block.attachment?.attachmentId || 'img';
+          items.push({
+            key: `${attId}:${i}`,
+            kind: 'image',
+            source: 'existing',
+            attachment: block.attachment,
+          });
+        } else if (block.type === 'file' && block.attachment !== undefined) {
+          const attId = block.attachment?.attachmentId || 'file';
+          items.push({
+            key: `file:${attId}:${i}`,
+            kind: 'file',
+            source: 'existing',
+            attachment: block.attachment,
+          });
+        }
+      }
+      return items;
+    }
 
     function formatMessageClock(ts) {
       if (!ts) return '';
@@ -9284,7 +10583,80 @@ window.__ModuleLoader__.load({
         Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : `{${key}}`
       ));
     }
-    function createEditableUserMessageNodeView(React, { ctx, controller, translate }) {
+
+    const SKILL_MENU_MIN_BELOW = 190;
+    const SKILL_MENU_MAX_HEIGHT = 240;
+    const SKILL_MENU_GAP = 6;
+    function computeSkillMenuLayout(editorRect, viewport) {
+      if (!editorRect || !viewport) return null;
+      const viewTop = Number.isFinite(viewport.top) ? viewport.top : 56;
+      const viewBottom = Number.isFinite(viewport.bottom) ? viewport.bottom : (viewport.height || 768);
+      const viewHeight = Number.isFinite(viewport.height) ? viewport.height : 768;
+      const viewWidth = Number.isFinite(viewport.width) ? viewport.width : 1024;
+
+      const spaceBelow = Math.max(0, viewBottom - editorRect.bottom - SKILL_MENU_GAP - 8);
+      const spaceAbove = Math.max(0, editorRect.top - viewTop - SKILL_MENU_GAP - 8);
+      const placement = spaceBelow < SKILL_MENU_MIN_BELOW && spaceAbove >= spaceBelow ? 'top' : 'bottom';
+      const available = placement === 'top' ? spaceAbove : spaceBelow;
+      const maxHeight = Math.min(SKILL_MENU_MAX_HEIGHT, Math.max(96, Math.floor(available)));
+      const width = Math.max(220, Math.min(editorRect.width || 420, viewWidth - 24));
+      const left = Math.max(12, Math.min(editorRect.left || 12, viewWidth - width - 12));
+
+      if (placement === 'top') {
+        return {
+          placement: 'top',
+          left,
+          width,
+          bottom: Math.max(12, viewHeight - editorRect.top + SKILL_MENU_GAP),
+          maxHeight,
+        };
+      }
+      return {
+        placement: 'bottom',
+        left,
+        width,
+        top: Math.max(12, editorRect.bottom + SKILL_MENU_GAP),
+        maxHeight,
+      };
+    }
+
+    function measureSkillMenuViewport(editorEl) {
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+      let top = 56;
+      let bottom = winH;
+      if (!editorEl || typeof editorEl.closest !== 'function') {
+        return { top, bottom, width: winW, height: winH };
+      }
+      // Respect the composer bar below this conversation so the menu flips upward before colliding with it.
+      const sideRoot = editorEl.closest('[data-dsh-side-session-id]');
+      const scopeRoot = sideRoot || editorEl.closest('main') || (typeof document !== 'undefined' ? document : null);
+      const composer = scopeRoot?.querySelector?.('[data-composer-seat]');
+      if (composer && typeof composer.getBoundingClientRect === 'function') {
+        const cRect = composer.getBoundingClientRect();
+        if (cRect.height > 0 && cRect.top > top && cRect.top < bottom) {
+          bottom = cRect.top;
+        }
+      }
+      // Respect any scrollable ancestor top boundary (e.g. header bar / side-chat header).
+      let parent = editorEl.parentElement;
+      while (parent && parent !== document.body) {
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          const ov = window.getComputedStyle(parent).overflowY;
+          if (ov === 'auto' || ov === 'scroll') {
+            const pRect = parent.getBoundingClientRect();
+            if (pRect.height > 80) {
+              top = Math.max(top, pRect.top);
+              bottom = Math.min(bottom, pRect.bottom);
+              break;
+            }
+          }
+        }
+        parent = parent.parentElement;
+      }
+      return { top, bottom, width: winW, height: winH };
+    }
+    function createEditableUserMessageNodeView(React, { ctx, controller, translate, ReactDOM = null }) {
       const h = React.createElement;
 
       function RewindDiskChangesBanner({ changes, notifyLlm, disabled, onToggleNotify }) {
@@ -9371,13 +10743,20 @@ window.__ModuleLoader__.load({
       }
 
       function EditableImageThumb({ item, loadImage, disabled, onRemove }) {
+        const isNew = item.source === 'new';
         const attachment = item.attachment;
-        const [src, setSrc] = React.useState(() => (
-          typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null
-        ));
+        const [src, setSrc] = React.useState(() => {
+          if (isNew) return item.previewUrl || null;
+          return typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
+        });
         const [failed, setFailed] = React.useState(false);
 
         React.useEffect(() => {
+          if (isNew) {
+            setSrc(item.previewUrl || null);
+            setFailed(false);
+            return undefined;
+          }
           if (typeof loadImage !== 'function') return undefined;
           const peeked = typeof loadImage.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
           setSrc(peeked);
@@ -9388,9 +10767,9 @@ window.__ModuleLoader__.load({
             .then((url) => { if (!cancelled) setSrc(url || null); })
             .catch(() => { if (!cancelled) setFailed(true); });
           return () => { cancelled = true; };
-        }, [attachment, loadImage]);
+        }, [isNew, item.previewUrl, attachment, loadImage]);
 
-        const label = attachment?.name || translate('edit.imageLabel');
+        const label = (isNew ? item.file?.name : attachment?.name) || translate('edit.imageLabel');
         const removeLabel = formatLocaleTemplate(translate('edit.removeImage'), { name: label });
 
         return h('div', { className: 'dsh-side-edit-img-item', 'data-dsh-side-edit-image': item.key },
@@ -9420,20 +10799,84 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
       }
 
+      function EditableFileChip({ item, disabled, onRemove }) {
+        const isNew = item.source === 'new';
+        const name = (isNew ? item.file?.name : item.attachment?.name) || translate('edit.fileLabel');
+        const bytes = isNew ? item.file?.size : item.attachment?.bytes;
+        const ext = extractFileExt(name);
+        const sizeText = formatAttachmentBytes(bytes);
+        const meta = [ext, sizeText].filter(Boolean).join(' · ');
+        const removeLabel = formatLocaleTemplate(translate('edit.removeFile'), { name });
+
+        return h('div', { className: 'dsh-side-edit-file-chip', 'data-dsh-side-edit-file': item.key, title: name },
+          h('svg', {
+            className: 'dsh-side-edit-file-icon',
+            viewBox: '0 0 16 16',
+            width: 16,
+            height: 16,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.4,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M4 2.2h5.2L12.8 5.8V13a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z' }),
+          h('path', { d: 'M9 2.3V6h3.7' })),
+          h('div', { className: 'dsh-side-edit-file-info' },
+            h('span', { className: 'dsh-side-edit-file-name' }, name),
+            meta ? h('span', { className: 'dsh-side-edit-file-meta' }, meta) : null),
+          h('button', {
+            type: 'button',
+            className: 'dsh-side-edit-file-remove',
+            disabled,
+            title: translate('edit.removeFileTooltip'),
+            'aria-label': removeLabel,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => onRemove(item.key),
+          },
+          h('svg', {
+            viewBox: '0 0 12 12',
+            width: 10,
+            height: 10,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+      }
+
       function SkillEditorTextarea({
-        sessionId, draft, keptImages, loadImage, onRemoveImage, onChange, onCancel, onSave, disabled, canSave, error,
+        sessionId, draft, keptImages, attachments, loadImage, onRemoveImage, onRemoveAttachment, onAddFiles,
+        onChange, onCancel, onSave, disabled, canSave, error,
         diskChanges, notifyLlm, onToggleNotify,
       }) {
+        const editorRef = React.useRef(null);
         const textareaRef = React.useRef(null);
+        const fileInputRef = React.useRef(null);
         const listRef = React.useRef(null);
         const pickerRef = React.useRef(null);
+        const dragDepthRef = React.useRef(0);
         const composing = React.useRef(false);
         const lastSelection = React.useRef(null);
         const pendingCaret = React.useRef(null);
         const [menu, setMenu] = React.useState({ status: 'closed', items: [], index: 0 });
+        const [dragActive, setDragActive] = React.useState(false);
+        const [menuLayout, setMenuLayout] = React.useState(null);
         const listId = `dsh-side-edit-skills-${React.useId()}`;
         const hintId = `${listId}-hint`;
         const hasOptions = menu.status === 'ready' && menu.items.length > 0;
+        const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
+          : menu.status === 'error' ? 'edit.skillError'
+            : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
+        const menuOpen = hasOptions || Boolean(statusKey);
+
+        const attachmentList = Array.isArray(attachments)
+          ? attachments
+          : (Array.isArray(keptImages) ? keptImages.map((item) => ({ ...item, kind: 'image', source: 'existing' })) : []);
+        const removeAttachment = onRemoveAttachment || onRemoveImage;
 
         function placeCaret(el, caret) {
           // Focus/selection changes made by the editor itself must not open suggestions.
@@ -9472,6 +10915,27 @@ window.__ModuleLoader__.load({
           else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
         }, [menu.items, menu.index]);
 
+        React.useLayoutEffect(() => {
+          if (!menuOpen) {
+            setMenuLayout(null);
+            return undefined;
+          }
+          const measure = () => {
+            const el = editorRef.current;
+            if (!el || typeof el.getBoundingClientRect !== 'function') return;
+            const rect = el.getBoundingClientRect();
+            const viewport = measureSkillMenuViewport(el);
+            setMenuLayout(computeSkillMenuLayout(rect, viewport));
+          };
+          measure();
+          if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+          window.addEventListener('resize', measure);
+          document.addEventListener('scroll', measure, true);
+          return () => {
+            window.removeEventListener('resize', measure);
+            document.removeEventListener('scroll', measure, true);
+          };
+        }, [menuOpen, draft, menu.items.length]);
         function trackSelection(el) {
           if (disabled || composing.current || !el.matches(':focus')) return;
           const { value: text, selectionStart: start, selectionEnd: end } = el;
@@ -9513,74 +10977,87 @@ window.__ModuleLoader__.load({
           e.stopPropagation();
         }
 
-        const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
-          : menu.status === 'error' ? 'edit.skillError'
-            : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
+        function handlePaste(e) {
+          if (disabled || typeof onAddFiles !== 'function') return;
+          const { files, skippedDirectories } = extractFilesFromDataTransfer(e.clipboardData);
+          if (files.length === 0 && skippedDirectories === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onAddFiles(files, { skippedDirectories });
+        }
 
-        return h('div', { className: 'dsh-side-user-editor' },
-          Array.isArray(keptImages) && keptImages.length > 0
-            ? h('div', {
-              className: 'dsh-side-edit-images',
-              role: 'group',
-              'aria-label': translate('edit.attachedImages'),
-            }, keptImages.map((item) => h(EditableImageThumb, {
-              key: item.key,
-              item,
-              loadImage,
-              disabled,
-              onRemove: onRemoveImage,
-            })))
-            : null,
-          h('textarea', {
-            ref: textareaRef,
-            className: 'dsh-side-user-editor-textarea',
-            value: draft,
-            readOnly: disabled,
-            placeholder: translate('edit.placeholder'),
-            rows: Math.min(10, Math.max(2, draft.split('\n').length)),
-            'aria-label': translate('edit.messageLabel'),
-            'aria-autocomplete': 'list',
-            'aria-haspopup': 'listbox',
-            'aria-controls': hasOptions ? listId : undefined,
-            'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
-            'aria-describedby': hintId,
-            onChange: (e) => {
-              onChange(e.currentTarget.value);
-              trackSelection(e.currentTarget);
-            },
-            onSelect: (e) => trackSelection(e.currentTarget),
-            onCompositionStart: () => {
-              composing.current = true;
-              pickerRef.current?.dismiss();
-            },
-            onCompositionEnd: (e) => {
-              composing.current = false;
-              trackSelection(e.currentTarget);
-            },
-            onBlur: () => pickerRef.current?.dismiss(),
-            onKeyDown: handleKeyDown,
-          }),
-          error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
-          h(RewindDiskChangesBanner, {
-            changes: diskChanges,
-            notifyLlm,
-            disabled,
-            onToggleNotify,
-          }),
-          h('div', { className: 'dsh-side-user-editor-footer' },
-            h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint')),
-            h('div', { className: 'dsh-side-user-editor-actions' },
-              h('button', {
-                type: 'button', className: 'dsh-side-btn', disabled, onClick: onCancel,
-              }, translate('edit.cancel')),
-              h('button', {
-                type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
-                disabled: disabled || !canSave, onClick: save,
-              }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
+        function handleDragEnter(e) {
+          if (disabled || typeof onAddFiles !== 'function') return;
+          if (!hasFilesInTransfer(e.dataTransfer)) return;
+          e.preventDefault();
+          dragDepthRef.current += 1;
+          setDragActive(true);
+        }
+
+        function handleDragOver(e) {
+          if (disabled || typeof onAddFiles !== 'function') return;
+          if (!hasFilesInTransfer(e.dataTransfer)) return;
+          e.preventDefault();
+          if (e.dataTransfer) {
+            try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+          }
+        }
+
+        function handleDragLeave(e) {
+          if (!dragActive && dragDepthRef.current <= 0) return;
+          e.preventDefault();
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) {
+            setDragActive(false);
+          }
+        }
+
+        function handleDrop(e) {
+          dragDepthRef.current = 0;
+          setDragActive(false);
+          if (disabled || typeof onAddFiles !== 'function') return;
+          const { files, skippedDirectories } = extractFilesFromDataTransfer(e.dataTransfer);
+          if (files.length === 0 && skippedDirectories === 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          onAddFiles(files, { skippedDirectories });
+          textareaRef.current?.focus({ preventScroll: true });
+        }
+
+        function handleFileInputChange(e) {
+          const input = e.currentTarget;
+          const list = input?.files ? Array.from(input.files) : [];
+          if (input) input.value = '';
+          if (list.length > 0 && typeof onAddFiles === 'function') {
+            onAddFiles(list, { skippedDirectories: 0 });
+          }
+          textareaRef.current?.focus({ preventScroll: true });
+        }
+
+        const skillPopoverContent = menuOpen
+          ? h('div', {
+            className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+            'data-dsh-side-ui': 'edit-skill-popover',
+            'data-placement': menuLayout?.placement || 'bottom',
+            style: menuLayout
+              ? {
+                position: 'fixed',
+                left: `${menuLayout.left}px`,
+                width: `${menuLayout.width}px`,
+                ...(menuLayout.placement === 'top'
+                  ? { bottom: `${menuLayout.bottom}px` }
+                  : { top: `${menuLayout.top}px` }),
+              }
+              : undefined,
+          },
           statusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(statusKey)) : null,
           hasOptions ? h('div', {
-            ref: listRef, id: listId, className: 'dsh-side-user-skill-list',
-            role: 'listbox', 'aria-label': translate('edit.skillList'),
+            ref: listRef,
+            id: listId,
+            className: 'dsh-side-user-skill-list',
+            style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
+            role: 'listbox',
+            'aria-label': translate('edit.skillList'),
           }, menu.items.map((item, index) => h('div', {
             key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
             role: 'option', 'aria-selected': index === menu.index,
@@ -9590,7 +11067,132 @@ window.__ModuleLoader__.load({
             onClick: () => pick(index),
           }, `/${item.name}`, item.description ? h('span', {
             className: 'dsh-side-user-skill-description', title: item.description,
-          }, item.description) : null))) : null);
+          }, item.description) : null))) : null)
+          : null;
+
+        const renderedSkillPopover = skillPopoverContent
+          && menuLayout
+          && ReactDOM
+          && typeof ReactDOM.createPortal === 'function'
+          && typeof document !== 'undefined'
+          ? ReactDOM.createPortal(skillPopoverContent, document.body)
+          : skillPopoverContent;
+
+        return h('div', {
+          ref: editorRef,
+          className: `dsh-side-user-editor${dragActive ? ' dsh-side-user-editor--dragover' : ''}`,
+          onPaste: handlePaste,
+          onDragEnter: handleDragEnter,
+          onDragOver: handleDragOver,
+          onDragLeave: handleDragLeave,
+          onDrop: handleDrop,
+        },
+        h('input', {
+          ref: fileInputRef,
+          type: 'file',
+          multiple: true,
+          style: { display: 'none' },
+          'aria-hidden': 'true',
+          tabIndex: -1,
+          onChange: handleFileInputChange,
+        }),
+        dragActive
+          ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' }, translate('edit.dropHint'))
+          : null,
+        attachmentList.length > 0
+          ? h('div', {
+            className: 'dsh-side-edit-images',
+            role: 'group',
+            'aria-label': translate('edit.attachedItems'),
+          }, attachmentList.map((item) => (
+            item.kind === 'file'
+              ? h(EditableFileChip, {
+                key: item.key,
+                item,
+                disabled,
+                onRemove: removeAttachment,
+              })
+              : h(EditableImageThumb, {
+                key: item.key,
+                item,
+                loadImage,
+                disabled,
+                onRemove: removeAttachment,
+              })
+          )))
+          : null,
+        h('textarea', {
+          ref: textareaRef,
+          className: 'dsh-side-user-editor-textarea',
+          value: draft,
+          readOnly: disabled,
+          placeholder: translate('edit.placeholder'),
+          rows: Math.min(10, Math.max(2, draft.split('\n').length)),
+          'aria-label': translate('edit.messageLabel'),
+          'aria-autocomplete': 'list',
+          'aria-haspopup': 'listbox',
+          'aria-controls': hasOptions ? listId : undefined,
+          'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
+          'aria-describedby': hintId,
+          onChange: (e) => {
+            onChange(e.currentTarget.value);
+            trackSelection(e.currentTarget);
+          },
+          onSelect: (e) => trackSelection(e.currentTarget),
+          onCompositionStart: () => {
+            composing.current = true;
+            pickerRef.current?.dismiss();
+          },
+          onCompositionEnd: (e) => {
+            composing.current = false;
+            trackSelection(e.currentTarget);
+          },
+          onBlur: () => pickerRef.current?.dismiss(),
+          onKeyDown: handleKeyDown,
+        }),
+        error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
+        h(RewindDiskChangesBanner, {
+          changes: diskChanges,
+          notifyLlm,
+          disabled,
+          onToggleNotify,
+        }),
+        h('div', { className: 'dsh-side-user-editor-footer' },
+          h('div', { className: 'dsh-side-user-editor-tools' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-side-edit-attach-btn',
+              disabled,
+              title: translate('edit.addAttachmentTooltip'),
+              'aria-label': translate('edit.addAttachmentTooltip'),
+              onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+              onClick: () => {
+                if (!disabled) fileInputRef.current?.click();
+              },
+            },
+            h('svg', {
+              viewBox: '0 0 16 16',
+              width: 14,
+              height: 14,
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.5,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': 'true',
+            },
+            h('path', { d: 'M13.2 7.4 7.9 12.7a3.4 3.4 0 0 1-4.8-4.8l5.7-5.7a2.2 2.2 0 1 1 3.1 3.1L6.2 11a1 1 0 0 1-1.4-1.4l4.9-4.9' })),
+            h('span', null, translate('edit.addAttachment'))),
+            h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint'))),
+          h('div', { className: 'dsh-side-user-editor-actions' },
+            h('button', {
+              type: 'button', className: 'dsh-side-btn', disabled, onClick: onCancel,
+            }, translate('edit.cancel')),
+            h('button', {
+              type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
+              disabled: disabled || !canSave, onClick: save,
+            }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
+        renderedSkillPopover);
       }
 
       return React.memo(function EditableUserMessageNodeView({
@@ -9620,19 +11222,42 @@ window.__ModuleLoader__.load({
         const [editing, setEditing] = React.useState(false);
         const [draft, setDraft] = React.useState('');
         const [preservedPrefix, setPreservedPrefix] = React.useState('');
-        const [keptImages, setKeptImages] = React.useState([]);
+        const [editAttachments, setEditAttachments] = React.useState([]);
         const [busy, setBusy] = React.useState(false);
         const [error, setError] = React.useState('');
         const [copied, setCopied] = React.useState(false);
         const [diskChanges, setDiskChanges] = React.useState(null);
         const [notifyLlm, setNotifyLlm] = React.useState(true);
         const restoreEditFocus = React.useRef(false);
-        const editButtonRef = React.useCallback(button => {
+        const newItemSeqRef = React.useRef(0);
+        const objectUrlsRef = React.useRef(new Map());
+        const editButtonRef = React.useCallback((button) => {
           if (button && restoreEditFocus.current) {
             restoreEditFocus.current = false;
             button.focus({ preventScroll: true });
           }
         }, []);
+
+        const revokeObjectUrlForKey = React.useCallback((key) => {
+          const url = objectUrlsRef.current.get(key);
+          if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+          }
+          objectUrlsRef.current.delete(key);
+        }, []);
+
+        const revokeAllObjectUrls = React.useCallback(() => {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            for (const url of objectUrlsRef.current.values()) {
+              try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+            }
+          }
+          objectUrlsRef.current.clear();
+        }, []);
+
+        React.useEffect(() => () => {
+          revokeAllObjectUrls();
+        }, [revokeAllObjectUrls]);
 
         React.useEffect(() => {
           if (!editing || typeof controller.inspectRewindChanges !== 'function') {
@@ -9657,7 +11282,7 @@ window.__ModuleLoader__.load({
         }, [editing, sessionId, data.seq, node]);
 
         const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
-        const initialImages = React.useMemo(() => extractEditableImages(data.content), [data.content]);
+        const initialAttachments = React.useMemo(() => extractEditableAttachments(data.content), [data.content]);
         const prepared = React.useMemo(() => ({
           text: parts.text,
           attachments: parts.attachments,
@@ -9675,6 +11300,7 @@ window.__ModuleLoader__.load({
             setError(translate('edit.busyError'));
             return;
           }
+          revokeAllObjectUrls();
           const raw = parts.text || '';
           const matched = matchAttachedAnnotationsBlock(raw, 0);
           if (matched && matched.data?.hasTrailingText) {
@@ -9684,7 +11310,7 @@ window.__ModuleLoader__.load({
             setPreservedPrefix('');
             setDraft(raw);
           }
-          setKeptImages(initialImages);
+          setEditAttachments(initialAttachments);
           setError('');
           setDiskChanges(null);
           setNotifyLlm(true);
@@ -9693,22 +11319,71 @@ window.__ModuleLoader__.load({
 
         const handleCancel = () => {
           restoreEditFocus.current = true;
+          revokeAllObjectUrls();
           setEditing(false);
-          setKeptImages([]);
+          setEditAttachments([]);
           setDiskChanges(null);
           setError('');
         };
 
-        const handleRemoveImage = (imageKey) => {
-          setKeptImages((prev) => prev.filter((item) => item.key !== imageKey));
+        const handleRemoveAttachment = (itemKey) => {
+          revokeObjectUrlForKey(itemKey);
+          setEditAttachments((prev) => prev.filter((item) => item.key !== itemKey));
           if (error) setError('');
+        };
+
+        const handleAddFiles = (files, meta = {}) => {
+          const list = Array.isArray(files) ? files.filter(Boolean) : [];
+          if (list.length === 0) {
+            if (meta.skippedDirectories > 0) {
+              setError(translate('edit.directoryUnsupported'));
+            }
+            return;
+          }
+          const nextItems = [];
+          for (const file of list) {
+            newItemSeqRef.current += 1;
+            const seq = newItemSeqRef.current;
+            const mediaType = inferEditableImageMediaType(file);
+            if (mediaType) {
+              const key = `new-img:${seq}`;
+              let previewUrl = '';
+              if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                try {
+                  previewUrl = URL.createObjectURL(file);
+                  objectUrlsRef.current.set(key, previewUrl);
+                } catch {
+                  previewUrl = '';
+                }
+              }
+              nextItems.push({
+                key,
+                kind: 'image',
+                source: 'new',
+                file,
+                mediaType,
+                previewUrl,
+              });
+            } else {
+              nextItems.push({
+                key: `new-file:${seq}`,
+                kind: 'file',
+                source: 'new',
+                file,
+              });
+            }
+          }
+          if (nextItems.length > 0) {
+            setEditAttachments((prev) => [...prev, ...nextItems]);
+            if (error) setError('');
+          }
         };
 
         const handleSaveAndSend = async () => {
           if (busy) return;
           const trimmedDraft = draft.trim();
           const combined = preservedPrefix ? `${preservedPrefix}${trimmedDraft}` : trimmedDraft;
-          if (!combined.trim() && keptImages.length === 0) return;
+          if (!combined.trim() && editAttachments.length === 0) return;
           if (running) {
             setError(translate('edit.busyError'));
             return;
@@ -9718,15 +11393,34 @@ window.__ModuleLoader__.load({
           try {
             const targetSeq = typeof data.seq === 'number' ? data.seq : (typeof node?.anchorSeq === 'number' ? node.anchorSeq : undefined);
             const targetTurn = resolveTurnNumber(node);
+            const existingImages = editAttachments
+              .filter((item) => item.kind === 'image' && item.source === 'existing')
+              .map((item) => item.attachment);
+            const outgoingAttachments = editAttachments.map((item) => (
+              item.source === 'new'
+                ? {
+                  kind: item.kind,
+                  source: 'new',
+                  file: item.file,
+                  ...(item.mediaType ? { mediaType: item.mediaType } : {}),
+                }
+                : {
+                  kind: item.kind,
+                  source: 'existing',
+                  attachment: item.attachment,
+                }
+            ));
             await controller.rewindAndResend(sessionId, {
               targetSeq,
               targetTurn,
               newText: combined,
               notifyLlm,
-              keptImages: keptImages.map((item) => item.attachment),
+              keptImages: existingImages,
+              attachments: outgoingAttachments,
             });
+            revokeAllObjectUrls();
             setEditing(false);
-            setKeptImages([]);
+            setEditAttachments([]);
             setDiskChanges(null);
           } catch (err) {
             if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -9752,15 +11446,24 @@ window.__ModuleLoader__.load({
         const clock = formatMessageClock(data.time);
 
         if (editing) {
+          const keptImageItems = editAttachments.filter((item) => item.kind === 'image' && item.source === 'existing');
           return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
             h(SkillEditorTextarea, {
-              key: sessionId, sessionId, draft, keptImages, loadImage, error,
+              key: sessionId,
+              sessionId,
+              draft,
+              keptImages: keptImageItems,
+              attachments: editAttachments,
+              loadImage,
+              error,
               disabled: busy,
-              canSave: Boolean(draft.trim() || preservedPrefix || keptImages.length > 0),
+              canSave: Boolean(draft.trim() || preservedPrefix || editAttachments.length > 0),
               diskChanges,
               notifyLlm,
               onToggleNotify: setNotifyLlm,
-              onRemoveImage: handleRemoveImage,
+              onRemoveImage: handleRemoveAttachment,
+              onRemoveAttachment: handleRemoveAttachment,
+              onAddFiles: handleAddFiles,
               onChange: (text) => {
                 setDraft(text);
                 if (error) setError('');
@@ -9793,7 +11496,7 @@ window.__ModuleLoader__.load({
               : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
                 h('rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }),
                 h('path', { d: 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5' }))),
-            !readOnly && isLatestUserTurn && (parts.text || initialImages.length > 0)
+            !readOnly && isLatestUserTurn && (parts.text || initialAttachments.length > 0)
               ? h('button', {
                 ref: editButtonRef,
                 type: 'button',
@@ -9807,6 +11510,794 @@ window.__ModuleLoader__.load({
                 h('path', { d: 'M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4 2.5 13.5l1.1-3.1 7.8-7.8Z' })))
               : null));
       });
+    }
+
+    // ---- src/client/prompt-suggestions.js ----
+    const LG_MAX_DIM = 384;
+    const LG_IOR = 1.46;
+    const LG_MAX_TILT = Math.tan(Math.PI / 2 - Math.asin(1 / LG_IOR));
+    const LG_MAP_CACHE = new Map();
+    const LG_MAP_CACHE_CAP = 64;
+
+    function lgClamp01(v) {
+      return v < 0 ? 0 : (v > 1 ? 1 : v);
+    }
+
+    function lgRoundedRectSdf(x, y, hx, hy, r) {
+      const dx = Math.abs(x) - hx + r;
+      const dy = Math.abs(y) - hy + r;
+      return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+    }
+
+    function lgRoundedRectPath(w, h, r) {
+      const cr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+      const fmt = (n) => n.toFixed(2);
+      if (cr < 0.5) return `M0 0H${fmt(w)}V${fmt(h)}H0Z`;
+      const arc = (x, y) => `A${fmt(cr)} ${fmt(cr)} 0 0 1 ${fmt(x)} ${fmt(y)}`;
+      return `M${fmt(cr)} 0H${fmt(w - cr)}${arc(w, cr)}V${fmt(h - cr)}${arc(w - cr, h)}H${fmt(cr)}${arc(0, h - cr)}V${fmt(cr)}${arc(cr, 0)}Z`;
+    }
+
+    function lgBuildDisplacementMap(w, h, radius, bevel) {
+      if (typeof document === 'undefined') return '';
+      const key = `${w}x${h}r${radius}b${bevel.toFixed(1)}`;
+      const cached = LG_MAP_CACHE.get(key);
+      if (cached !== undefined) return cached;
+
+      const scale = Math.min(1, LG_MAX_DIM / Math.max(w, h));
+      const cw = Math.max(2, Math.round(w * scale));
+      const ch = Math.max(2, Math.round(h * scale));
+      const r = Math.max(0, Math.min(radius, Math.min(w, h) / 2)) * scale;
+      const b = Math.max(1, bevel * scale);
+
+      let url = '';
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const c2d = canvas.getContext('2d');
+        if (!c2d) return '';
+        const img = c2d.createImageData(cw, ch);
+        const px = img.data;
+        const hx = cw / 2;
+        const hy = ch / 2;
+        const eps = 0.75;
+        const gamma = 1 - 0.62 * 0.18;
+        for (let y = 0; y < ch; y += 1) {
+          const py = y + 0.5 - hy;
+          for (let x = 0; x < cw; x += 1) {
+            const idx = (y * cw + x) * 4;
+            const pxCoord = x + 0.5 - hx;
+            let red = 128;
+            let blue = 128;
+            const d = lgRoundedRectSdf(pxCoord, py, hx, hy, r);
+            if (d > -b * 1.4 && d < 0.5) {
+              const gx = lgRoundedRectSdf(pxCoord + eps, py, hx, hy, r) - lgRoundedRectSdf(pxCoord - eps, py, hx, hy, r);
+              const gy = lgRoundedRectSdf(pxCoord, py + eps, hx, hy, r) - lgRoundedRectSdf(pxCoord, py - eps, hx, hy, r);
+              const gl = Math.hypot(gx, gy) || 1;
+              const t = lgClamp01(-d / b);
+              const theta = Math.asin(lgClamp01(1 - t));
+              const refracted = Math.tan(theta - Math.asin(Math.sin(theta) / LG_IOR)) / LG_MAX_TILT;
+              const fade = lgClamp01((1 - t) / 0.35);
+              let mag = (lgClamp01(refracted) ** gamma) * fade * fade * (3 - 2 * fade);
+              if (d > -0.5) mag *= lgClamp01(0.5 - d);
+              red = Math.round(128 + (gx / gl) * 127 * mag);
+              blue = Math.round(128 + (gy / gl) * 127 * mag);
+            }
+            px[idx] = red;
+            px[idx + 1] = 128;
+            px[idx + 2] = blue;
+            px[idx + 3] = 255;
+          }
+        }
+        c2d.putImageData(img, 0, 0);
+        url = canvas.toDataURL();
+      } catch {
+        url = '';
+      }
+      if (url) {
+        if (LG_MAP_CACHE.size >= LG_MAP_CACHE_CAP) {
+          const oldest = LG_MAP_CACHE.keys().next().value;
+          if (oldest !== undefined) LG_MAP_CACHE.delete(oldest);
+        }
+        LG_MAP_CACHE.set(key, url);
+      }
+      return url;
+    }
+
+    function lgBuildRimMask(w, h, radius, strokeW, blurStd) {
+      const pathD = lgRoundedRectPath(w, h, radius);
+      const stroke = (sw, op) => `<path d="${pathD}" fill="none" stroke="#fff" stroke-opacity="${op}" stroke-width="${sw.toFixed(2)}"/>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><filter id="s" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${blurStd.toFixed(2)}"/></filter></defs><g filter="url(#s)">${stroke(strokeW, 0.32)}${stroke(strokeW * 0.55, 0.6)}${stroke(strokeW * 0.22, 1)}</g></svg>`;
+      return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
+    }
+
+    function extractLatestAssistantState(snapshot) {
+      if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes || typeof snapshot.nodes.get !== 'function') {
+        return { key: '', turn: null, endedWithAssistant: false, text: '' };
+      }
+      const order = snapshot.order;
+      for (let i = order.length - 1; i >= 0; i -= 1) {
+        const key = order[i];
+        const node = snapshot.nodes.get(key);
+        if (!node || node.visibility === 'hidden') continue;
+        const kind = node.kind;
+        if (kind === 'turn-tail' || kind === 'turn-process' || kind === 'turn-trigger') continue;
+        if (kind === 'assistant-step') {
+          const data = node.data || {};
+          if (data.status !== 'settled') {
+            return { key: '', turn: data.turn ?? null, endedWithAssistant: false, text: '' };
+          }
+          const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+          const textParts = [];
+          for (const block of blocks) {
+            if (block?.kind === 'text' && typeof block.text === 'string' && block.text.trim()) {
+              textParts.push(block.text);
+            }
+          }
+          const seq = data.finalNode?.seq ?? node.anchorSeq ?? key;
+          return {
+            key: `${data.turn ?? ''}:${data.step ?? ''}:${seq}`,
+            turn: data.turn ?? null,
+            endedWithAssistant: true,
+            text: textParts.join('\n'),
+          };
+        }
+        // Latest visible node is a user message, error, command, etc. — do not show stale suggestions.
+        return { key: '', turn: null, endedWithAssistant: false, text: '' };
+      }
+      return { key: '', turn: null, endedWithAssistant: false, text: '' };
+    }
+
+    function focusSessionComposer(ctx, sessionId) {
+      try {
+        const binding = ctx.sessions?.binding?.(sessionId);
+        const conv = typeof ctx.get === 'function' ? ctx.get('conversation') : ctx.conversation;
+        if (binding?.ctx && typeof conv?.input?.for === 'function') {
+          conv.input.for(binding.ctx).focus();
+        }
+      } catch {
+        // Best-effort focus restoration.
+      }
+    }
+    function createPromptSuggestionsComponents(React, ReactDOM, { ctx, controller, translate }) {
+      const h = React.createElement;
+
+      function LiquidGlassLayers({ hostRef, radius = 10, frost = 6 }) {
+        const [size, setSize] = React.useState({ width: 0, height: 0 });
+        const filterIdRef = React.useRef(`dsh-lg-${Math.random().toString(36).slice(2, 9)}`);
+
+        React.useEffect(() => {
+          const el = hostRef?.current;
+          if (!el || typeof ResizeObserver !== 'function') return undefined;
+          let timer = null;
+          let initialized = false;
+          const update = (w, hVal) => {
+            const nw = Math.round(w);
+            const nh = Math.round(hVal);
+            if (nw <= 1 || nh <= 1) return;
+            setSize((prev) => (prev.width === nw && prev.height === nh ? prev : { width: nw, height: nh }));
+          };
+          const ro = new ResizeObserver((entries) => {
+            const rect = entries[0]?.contentRect;
+            const w = el.clientWidth || rect?.width || 0;
+            const hVal = el.clientHeight || rect?.height || 0;
+            if (!initialized) {
+              initialized = true;
+              update(w, hVal);
+            } else {
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(() => update(w, hVal), 90);
+            }
+          });
+          ro.observe(el);
+          return () => {
+            ro.disconnect();
+            if (timer) clearTimeout(timer);
+          };
+        }, [hostRef]);
+
+        const { width, height } = size;
+        const bevel = width > 1 && height > 1
+          ? Math.max(2.2, 0.45 * Math.min(Math.min(width, height) * 0.22, 18))
+          : 0;
+        const mapHref = React.useMemo(
+          () => (width > 1 && height > 1 ? lgBuildDisplacementMap(width, height, radius, bevel) : ''),
+          [width, height, radius, bevel],
+        );
+        const rimMask = React.useMemo(
+          () => (mapHref && bevel > 1.8 ? lgBuildRimMask(width, height, radius, bevel * 1.25, bevel * 0.32) : ''),
+          [mapHref, width, height, radius, bevel],
+        );
+
+        const hasRefract = Boolean(mapHref);
+        const filterId = filterIdRef.current;
+        const dispScale = (bevel * 1.05).toFixed(2);
+        const layerBase = {
+          position: 'absolute',
+          inset: 0,
+          zIndex: -1,
+          pointerEvents: 'none',
+          borderRadius: `${radius}px`,
+          display: 'block',
+        };
+
+        return h(React.Fragment, null,
+          hasRefract
+            ? h('svg', {
+              width: 0,
+              height: 0,
+              style: { position: 'absolute', pointerEvents: 'none' },
+              'aria-hidden': 'true',
+            },
+            h('defs', null,
+              h('filter', {
+                id: filterId,
+                x: '0%',
+                y: '0%',
+                width: '100%',
+                height: '100%',
+                colorInterpolationFilters: 'sRGB',
+              },
+              h('feImage', {
+                href: mapHref,
+                x: 0,
+                y: 0,
+                width,
+                height,
+                preserveAspectRatio: 'none',
+                result: 'map',
+              }),
+              h('feDisplacementMap', {
+                in: 'SourceGraphic',
+                in2: 'map',
+                scale: dispScale,
+                xChannelSelector: 'R',
+                yChannelSelector: 'B',
+                result: 'bent',
+              }),
+              h('feGaussianBlur', { in: 'bent', stdDeviation: '0.32' }))))
+            : null,
+          hasRefract
+            ? h('span', {
+              'aria-hidden': 'true',
+              className: 'dsh-side-lg-refract',
+              style: {
+                ...layerBase,
+                backdropFilter: `url(#${filterId})`,
+                WebkitBackdropFilter: `url(#${filterId})`,
+              },
+            })
+            : null,
+          h('span', {
+            'aria-hidden': 'true',
+            className: 'dsh-side-lg-frost',
+            style: { ...layerBase, overflow: 'hidden' },
+          },
+          h('span', {
+            className: 'dsh-side-lg-frost-core',
+            style: {
+              position: 'absolute',
+              inset: `${-frost * 2}px`,
+              display: 'block',
+              backdropFilter: `blur(${frost}px) saturate(1.75)`,
+              WebkitBackdropFilter: `blur(${frost}px) saturate(1.75)`,
+            },
+          })),
+          h('span', {
+            'aria-hidden': 'true',
+            className: 'dsh-side-lg-rim',
+            style: layerBase,
+          }),
+          h('span', {
+            'aria-hidden': 'true',
+            className: 'dsh-side-lg-border',
+            style: layerBase,
+          }),
+          rimMask
+            ? h('span', {
+              'aria-hidden': 'true',
+              className: 'dsh-side-lg-band',
+              style: {
+                ...layerBase,
+                maskImage: rimMask,
+                WebkitMaskImage: rimMask,
+                maskSize: '100% 100%',
+                WebkitMaskSize: '100% 100%',
+                maskRepeat: 'no-repeat',
+                WebkitMaskRepeat: 'no-repeat',
+              },
+            })
+            : null);
+      }
+
+      function SuggestionChip({
+        option,
+        index,
+        isPicked,
+        multiActive,
+        busy,
+        showTabHint,
+        onSingleClick,
+        onDoubleClick,
+        onSendNow,
+        onHoverStart,
+        onHoverEnd,
+      }) {
+        const clickTimerRef = React.useRef(null);
+        const hostRef = React.useRef(null);
+
+        React.useEffect(() => () => {
+          if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+        }, []);
+
+        const handleMainClick = (e) => {
+          if (busy) return;
+          // Normal click when nothing picked -> send immediately; Shift+Click -> toggle immediately.
+          if (!multiActive || e.shiftKey) {
+            onSingleClick(option, e);
+            return;
+          }
+          // In multi-select mode (non-Shift click): debounce 210ms so double-click can send without toggling.
+          if (e.detail >= 2) return;
+          if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+          const synthetic = { shiftKey: false, detail: 1 };
+          clickTimerRef.current = setTimeout(() => {
+            clickTimerRef.current = null;
+            onSingleClick(option, synthetic);
+          }, 210);
+        };
+
+        const handleMainDoubleClick = (e) => {
+          if (busy) return;
+          if (clickTimerRef.current) {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          onDoubleClick(option, isPicked);
+        };
+
+        const handleSendArrowClick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (busy) return;
+          if (clickTimerRef.current) {
+            clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+          }
+          onSendNow(option, isPicked);
+        };
+
+        const chipClass = `dsh-side-suggestion-chip${isPicked ? ' dsh-side-suggestion-chip--picked' : ''}${multiActive ? ' dsh-side-suggestion-chip--split' : ''}`;
+
+        const handleEnter = (e) => {
+          onHoverStart(option, isPicked, index, e.currentTarget);
+        };
+
+        if (!multiActive) {
+          return h('button', {
+            ref: hostRef,
+            type: 'button',
+            className: chipClass,
+            disabled: busy,
+            'data-dsh-side-suggestion': option,
+            'aria-pressed': 'false',
+            onMouseDown: (e) => { e.preventDefault(); },
+            onMouseEnter: handleEnter,
+            onMouseLeave: onHoverEnd,
+            onFocus: handleEnter,
+            onBlur: onHoverEnd,
+            onClick: handleMainClick,
+          },
+          h(LiquidGlassLayers, { hostRef, radius: 11, frost: 6 }),
+          h('span', { className: 'dsh-side-suggestion-text' }, option));
+        }
+
+        return h('span', {
+          ref: hostRef,
+          className: chipClass,
+          'data-dsh-side-suggestion': option,
+          'data-picked': isPicked ? 'true' : 'false',
+          onMouseEnter: handleEnter,
+          onMouseLeave: onHoverEnd,
+        },
+        h(LiquidGlassLayers, { hostRef, radius: 11, frost: 7 }),
+        h('button', {
+          type: 'button',
+          className: 'dsh-side-suggestion-main',
+          disabled: busy,
+          'aria-pressed': String(isPicked),
+          onMouseDown: (e) => { e.preventDefault(); },
+          onClick: handleMainClick,
+          onDoubleClick: handleMainDoubleClick,
+        },
+        isPicked
+          ? h('svg', {
+            className: 'dsh-side-suggestion-check',
+            viewBox: '0 0 12 12',
+            width: 11,
+            height: 11,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M2.2 6.3 4.8 8.9 9.8 3.4' }))
+          : null,
+        h('span', { className: 'dsh-side-suggestion-text' }, option)),
+        h('button', {
+          type: 'button',
+          className: 'dsh-side-suggestion-send',
+          disabled: busy,
+          title: translate('suggestions.sendNow'),
+          'aria-label': translate('suggestions.sendNow'),
+          onMouseDown: (e) => { e.preventDefault(); },
+          onClick: handleSendArrowClick,
+        },
+        h('svg', {
+          viewBox: '0 0 16 16',
+          width: 13,
+          height: 13,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M8 13V3.5M4 7.5 8 3.5l4 4' }))));
+      }
+
+      function PromptSuggestionsBar({ sessionId, useSession, useChat, useInput, inputActions }) {
+        const [tick, setTick] = React.useState(0);
+        const [dismissedKey, setDismissedKey] = React.useState('');
+        const [busy, setBusy] = React.useState(false);
+        const [pickedList, setPickedList] = React.useState([]);
+        const [hoverTip, setHoverTip] = React.useState(null);
+        const prevRunningRef = React.useRef(false);
+        const escArmedRef = React.useRef(false);
+
+        const running = typeof useSession === 'function' ? useSession((s) => Boolean(s?.running)) : false;
+        const readOnly = typeof useSession === 'function'
+          ? useSession((s) => Boolean(s?.removed || (s?.subagent !== null && s?.subagent?.address?.mode !== 'continuable')))
+          : false;
+        const draft = typeof useInput === 'function' ? useInput((s) => (typeof s?.draft === 'string' ? s.draft : '')) : '';
+        const latestAssistant = typeof useChat === 'function'
+          ? useChat((snapshot) => extractLatestAssistantState(snapshot))
+          : { key: '', turn: null, endedWithAssistant: false, text: '' };
+
+        React.useEffect(() => {
+          const unsub = controller.subscribe(() => setTick((v) => v + 1));
+          const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+            ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          return () => {
+            unsub();
+            unsubLocale();
+          };
+        }, []);
+
+        // Refresh bundle whenever the session changes, finishes a turn, or settles a new assistant step.
+        React.useEffect(() => {
+          if (!sessionId) return undefined;
+          const wasRunning = prevRunningRef.current;
+          prevRunningRef.current = running;
+          if (running) {
+            setHoverTip(null);
+            return undefined;
+          }
+          void controller.refresh(sessionId);
+          let retryTimer = null;
+          if (wasRunning) {
+            retryTimer = setTimeout(() => {
+              void controller.refresh(sessionId);
+            }, 220);
+          }
+          return () => {
+            if (retryTimer) clearTimeout(retryTimer);
+          };
+        }, [sessionId, running, latestAssistant.key]);
+
+        void tick;
+
+        const enabled = typeof controller.getPromptSuggestionsEnabled === 'function'
+          ? controller.getPromptSuggestionsEnabled()
+          : true;
+
+        const stored = sessionId && enabled ? controller.getPromptSuggestions(sessionId) : null;
+        const fallbackParsed = (!stored && enabled && latestAssistant.endedWithAssistant && latestAssistant.text)
+          ? extractTrailingOptions(latestAssistant.text)
+          : null;
+
+        const options = React.useMemo(() => {
+          if (!enabled || running || readOnly || !sessionId) return [];
+          // If chat snapshot clearly shows a newer non-assistant turn (e.g. user message or error), hide stale suggestions.
+          if (typeof useChat === 'function' && !latestAssistant.endedWithAssistant) return [];
+          if (stored && Array.isArray(stored.options) && stored.options.length > 0) {
+            return stored.options;
+          }
+          if (fallbackParsed && fallbackParsed.matched && fallbackParsed.options.length > 0) {
+            return fallbackParsed.options;
+          }
+          return [];
+        }, [enabled, running, readOnly, sessionId, useChat, latestAssistant.endedWithAssistant, stored, fallbackParsed]);
+
+        const sourceKey = stored?.sourceKey || latestAssistant.key || options.join('\0');
+        const visible = options.length > 0 && dismissedKey !== sourceKey;
+
+        // Reset local picked list whenever suggestions change or session changes.
+        React.useEffect(() => {
+          setPickedList([]);
+          setHoverTip(null);
+        }, [sessionId, sourceKey]);
+
+        // Keep picked chips in sync when the user manually edits or clears the composer.
+        const activePicked = React.useMemo(() => {
+          if (!visible || options.length === 0) return [];
+          if (!draft.trim()) return [];
+          const inferred = derivePickedOptions(draft, options);
+          if (inferred.length > 0) return inferred;
+          return pickedList.filter((item) => draft.includes(item));
+        }, [visible, options, draft, pickedList]);
+
+        const pickedSet = React.useMemo(() => new Set(activePicked), [activePicked]);
+        const multiActive = activePicked.length > 0;
+
+        // Tab to fill the first suggestion when composer is empty (matches Kiro Crew).
+        React.useEffect(() => {
+          if (!visible || options.length === 0 || draft !== '' || typeof document === 'undefined') return undefined;
+          const handleTabFill = (event) => {
+            if (event.isComposing) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (!target) return;
+            const editable = target.closest('[contenteditable="true"]');
+            if (!editable || !editable.closest('[data-composer-seat]')) return;
+            const sideRoot = editable.closest('[data-dsh-side-session-id]');
+            const targetSid = sideRoot
+              ? sideRoot.getAttribute('data-dsh-side-session-id')
+              : (ctx.sidebarRight?.mounted?.getSnapshot?.() || null);
+            if (targetSid !== sessionId) return;
+
+            if (event.key === 'Escape') {
+              escArmedRef.current = true;
+              return;
+            }
+            const wasEsc = escArmedRef.current;
+            escArmedRef.current = false;
+            if (event.key !== 'Tab' || wasEsc || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) {
+              return;
+            }
+            const currentText = (editable.textContent || '').replace(/\u200B/g, '').trim();
+            if (currentText !== '') return;
+            if (typeof inputActions?.setDraft !== 'function') return;
+            event.preventDefault();
+            event.stopPropagation();
+            const first = options[0];
+            inputActions.setDraft(first);
+            setPickedList([first]);
+            focusSessionComposer(ctx, sessionId);
+          };
+          document.addEventListener('keydown', handleTabFill, true);
+          return () => {
+            document.removeEventListener('keydown', handleTabFill, true);
+          };
+        }, [visible, options, draft, sessionId, inputActions]);
+
+        const submitTextImmediately = React.useCallback(async (text, clearDraft) => {
+          const clean = typeof text === 'string' ? text.trim() : '';
+          if (!clean || busy) return;
+          setBusy(true);
+          setHoverTip(null);
+          setDismissedKey(sourceKey);
+          setPickedList([]);
+          try {
+            if (clearDraft && typeof inputActions?.setDraft === 'function') {
+              inputActions.setDraft('');
+            }
+            await controller.sendSuggestionNow(sessionId, clean);
+          } finally {
+            setBusy(false);
+          }
+        }, [busy, sourceKey, inputActions, sessionId]);
+
+        const toggleOptionInComposer = React.useCallback((option) => {
+          const next = toggleSuggestionInDraft(draft, activePicked, option, options);
+          setPickedList(next.picked);
+          if (typeof inputActions?.setDraft === 'function') {
+            inputActions.setDraft(next.draft);
+            focusSessionComposer(ctx, sessionId);
+          }
+        }, [draft, activePicked, options, inputActions, sessionId]);
+
+        const handleChipClick = React.useCallback((option, event) => {
+          if (busy) return;
+          if (event?.shiftKey || multiActive) {
+            toggleOptionInComposer(option);
+            return;
+          }
+          // Single click (no Shift, nothing picked): send immediately!
+          void submitTextImmediately(option, false);
+        }, [busy, multiActive, toggleOptionInComposer, submitTextImmediately]);
+
+        const handleChipDoubleClick = React.useCallback((option, isPicked) => {
+          if (busy) return;
+          if (isPicked) {
+            const textToSend = draft.trim() || activePicked.join('，') || option;
+            void submitTextImmediately(textToSend, true);
+          } else {
+            void submitTextImmediately(option, false);
+          }
+        }, [busy, draft, activePicked, submitTextImmediately]);
+
+        const handleChipSendArrow = React.useCallback((option, isPicked) => {
+          if (busy) return;
+          if (isPicked) {
+            const textToSend = draft.trim() || activePicked.join('，') || option;
+            void submitTextImmediately(textToSend, true);
+          } else {
+            void submitTextImmediately(option, false);
+          }
+        }, [busy, draft, activePicked, submitTextImmediately]);
+
+        const handleHoverStart = React.useCallback((option, isPicked, index, el) => {
+          if (!el || typeof el.getBoundingClientRect !== 'function') return;
+          const rect = el.getBoundingClientRect();
+          let hint;
+          if (isPicked) {
+            hint = `${translate('suggestions.tooltipRemove')} · ${translate('suggestions.tooltipArrow')}`;
+          } else if (multiActive) {
+            hint = `${translate('suggestions.tooltipAdd')} · ${translate('suggestions.tooltipArrow')}`;
+          } else {
+            hint = translate('suggestions.tooltipInstant');
+            if (index === 0 && draft === '') {
+              hint = `${hint} · ${translate('suggestions.tooltipTab')}`;
+            }
+          }
+          setHoverTip({
+            option,
+            hint,
+            left: rect.left,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+          });
+        }, [multiActive, draft]);
+
+        const handleHoverEnd = React.useCallback(() => {
+          setHoverTip(null);
+        }, []);
+
+        const handleDismiss = () => {
+          setDismissedKey(sourceKey);
+          setHoverTip(null);
+          setPickedList([]);
+          void controller.clearPromptSuggestions(sessionId);
+        };
+
+        if (!visible) return null;
+
+        const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+        const tipNode = hoverTip
+          ? h('div', {
+            className: 'dsh-side-suggestion-tooltip',
+            role: 'tooltip',
+            'data-dsh-side-ui': 'suggestion-tooltip',
+            style: {
+              left: `${Math.max(12, Math.min(hoverTip.left, winW - 340))}px`,
+              bottom: `${Math.max(12, winH - hoverTip.top + 8)}px`,
+            },
+          },
+          h('div', { className: 'dsh-side-suggestion-tooltip-title' }, hoverTip.option),
+          h('div', { className: 'dsh-side-suggestion-tooltip-hint' }, hoverTip.hint))
+          : null;
+
+        const portaledTip = tipNode && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined'
+          ? ReactDOM.createPortal(tipNode, document.body)
+          : null;
+
+        return h('div', {
+          className: 'dsh-side-suggestions-bar',
+          role: 'group',
+          'aria-label': translate('suggestions.groupLabel'),
+          'data-dsh-side-ui': 'prompt-suggestions',
+        },
+        h('div', { className: 'dsh-side-suggestions-rail' },
+          options.map((option, index) => h(SuggestionChip, {
+            key: `${sourceKey}:${option}`,
+            option,
+            index,
+            isPicked: pickedSet.has(option),
+            multiActive,
+            busy,
+            showTabHint: index === 0 && !multiActive && draft === '',
+            onSingleClick: handleChipClick,
+            onDoubleClick: handleChipDoubleClick,
+            onSendNow: handleChipSendArrow,
+            onHoverStart: handleHoverStart,
+            onHoverEnd: handleHoverEnd,
+          }))),
+        h('button', {
+          type: 'button',
+          className: 'dsh-side-suggestions-dismiss',
+          title: translate('suggestions.dismiss'),
+          'aria-label': translate('suggestions.dismiss'),
+          onMouseDown: (e) => { e.preventDefault(); },
+          onClick: handleDismiss,
+        },
+        h('svg', {
+          viewBox: '0 0 12 12',
+          width: 11,
+          height: 11,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M3 3l6 6M9 3l-6 6' }))),
+        portaledTip);
+      }
+
+      function PromptSuggestionsSettingsRow() {
+        const [tick, setTick] = React.useState(0);
+        React.useEffect(() => {
+          const unsub = controller.subscribe(() => setTick((v) => v + 1));
+          const unsubLocale = typeof ctx.locale?.subscribe === 'function'
+            ? ctx.locale.subscribe(() => setTick((v) => v + 1))
+            : () => {};
+          return () => {
+            unsub();
+            unsubLocale();
+          };
+        }, []);
+        void tick;
+
+        const enabled = typeof controller.getPromptSuggestionsEnabled === 'function'
+          ? controller.getPromptSuggestionsEnabled()
+          : true;
+
+        return h('div', {
+          className: 'dsh-side-settings-row',
+          'data-dsh-side-ui': 'prompt-suggestions-setting',
+        },
+        h('div', { className: 'dsh-side-settings-left' },
+          h('span', { className: 'dsh-side-settings-icon', 'aria-hidden': 'true' },
+            h('svg', {
+              viewBox: '0 0 20 20',
+              width: 18,
+              height: 18,
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 1.6,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+            },
+            h('path', { d: 'M3.5 4.5h13a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H8l-4 3v-3H3.5A1.5 1.5 0 0 1 2 13.5V6a1.5 1.5 0 0 1 1.5-1.5Z' }),
+            h('path', { d: 'M7.5 9.75h3.5M9.25 8v3.5M13.5 8v3.5' }))),
+          h('div', { className: 'dsh-side-settings-text' },
+            h('div', { className: 'dsh-side-settings-title' }, translate('suggestions.settingTitle')),
+            h('div', { className: 'dsh-side-settings-desc' }, translate('suggestions.settingDesc')))),
+        h('button', {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': String(enabled),
+          'aria-label': translate('suggestions.settingTitle'),
+          className: `dsh-side-switch${enabled ? ' dsh-side-switch--on' : ''}`,
+          onClick: () => {
+            void controller.setPromptSuggestionsEnabled(!enabled);
+          },
+        },
+        h('span', { className: 'dsh-side-switch-thumb' })));
+      }
+
+      return {
+        PromptSuggestionsBar,
+        PromptSuggestionsSettingsRow,
+      };
     }
 
     // ---- src/client/main.js ----
@@ -9937,6 +12428,12 @@ window.__ModuleLoader__.load({
           translate,
         });
         const EditableUserMessageNodeView = createEditableUserMessageNodeView(React, {
+          ctx, controller, translate, ReactDOM,
+        });
+        const {
+          PromptSuggestionsBar,
+          PromptSuggestionsSettingsRow,
+        } = createPromptSuggestionsComponents(React, ReactDOM, {
           ctx, controller, translate,
         });
         const AnnotatableHtmlBody = createAnnotatableHtmlBody(React, {
@@ -10168,10 +12665,24 @@ window.__ModuleLoader__.load({
 
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock',
+          id: 'dsh-margin-prompt-suggestions',
+          order: 95,
+          locale: LOCALE_NS,
+        }, PromptSuggestionsBar));
+
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
           id: 'dsh-side-composer-notes',
           order: 99,
           locale: LOCALE_NS,
         }, ComposerNotesDock));
+
+        ctx.slots.inject('settings.general.group.interaction.item', () => ctx.slots.register({
+          name: 'settings.general.group.interaction.item',
+          id: 'dsh-margin-prompt-suggestions',
+          order: 35,
+          locale: LOCALE_NS,
+        }, PromptSuggestionsSettingsRow));
 
         ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
           name: 'sidebar.right.tab.document',

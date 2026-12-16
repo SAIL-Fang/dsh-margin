@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**dsh-margin** is a zero-dependency DeepSeek Harness (DSH) plugin that brings **inline text selection annotations**, **latest-message in-place editing**, **visual document preview annotations (PPT/Word/PDF/Image/HTML)**, **Codex-style sidebar forked chat**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
+**dsh-margin** is a zero-dependency DeepSeek Harness (DSH) plugin that brings **Liquid Glass follow-up prompt suggestions**, **inline text selection annotations**, **latest-message in-place editing (with image & file uploads)**, **visual document preview annotations (PPT/Word/PDF/Image/HTML)**, **Codex-style sidebar forked chat**, and **`Cmd+F` / `Ctrl+F` in-session search** into DeepSeek Harness Web & Desktop.
 
 ## Screenshots
 
@@ -41,7 +41,8 @@ English | [中文](README.zh.md)
 
 3. **In-Place Edit & Rewind for the Latest User Message**
    - Hover the latest user message to edit and resend it in place without creating a duplicate session.
-   - Type `/` at the start of the edit or after a space to list this session’s skills. Type to filter, then click a skill or use the arrow keys and `Enter` to insert it. You can add more than one. Only **Save & resend** or `Cmd/Ctrl+Enter` sends the edit.
+   - **Full image & file attachment editing**: preserves both existing images and regular file attachments (with individual `×` removal) and lets you insert new images or files directly into any edited message via `Cmd/Ctrl+V` paste, drag-and-drop, or the **Image / File** picker button. All attachments are staged before rewinding so upload failures never drop the original turn.
+   - **Auto-flipping `/skill` picker**: type `/` at the start or after a space to filter and insert skills (`↑`/`↓` + `Enter`/`Tab`). The floating skill menu measures available viewport space above the composer and automatically opens upward near the bottom of the chat so it is never obscured.
    - Uses a V4-compliant `user/message` `surfaceOp: replace` event on the same session, strips internal rewind markers from `llm/stream` so edits stay invisible to the model, and optionally purges rewound entries from local `dsh-mem0` SQLite storage when present (skipped cleanly when Mem0 is not installed).
    - **Workspace-change awareness on rewind**: if the superseded turn modified/created files or ran potentially mutating shell commands, the inline editor shows a compact banner listing what remains on disk (never auto-reverting your files) with a default-on toggle to pass a concise `<workspace-changes-from-superseded-turn>` note to the model without cluttering your visible chat bubble.
 
@@ -53,6 +54,11 @@ English | [中文](README.zh.md)
    - Adds a Codex-style **Annotate** toggle to the right-sidebar Document Preview toolbar.
    - Click anywhere to pin a note (or snap directly to an HTML element), drag to draw a custom screenshot-style region box with four-corner resize handles, and hold `Space` to temporarily interact with or scroll the page.
    - Merges seamlessly into the `[💬 N annotations ×]` composer dock, automatically extracts file path, page/coordinates, enclosed text, and HTML DOM selectors/snippets, and attaches a numbered full-page annotated screenshot (with a one-click toggle) so multimodal models see exactly what you marked.
+
+6. **Liquid Glass Follow-Up Prompt Suggestions**
+   - Displays 2–4 contextual follow-up suggestion bubbles directly above the composer when the Agent finishes replying (zero extra LLM latency; trailing `[OPTIONS: ...]` markers are seamlessly stripped in `llm/stream`).
+   - **Fluid interaction**: **click** to send instantly; **Shift+Click** to multi-select into the composer (selected chips deepen with a split `↑` instant-send button and toggleable selection); press **`Tab`** on an empty composer to prefill the first suggestion.
+   - **Optical Liquid Glass styling**: real Snell-law SDF refraction (`IOR = 1.46`) with an **Aurora Prism** chromatic rim in Dark Mode and **Obsidian Champagne** glass in Light Mode. Toggleable anytime under **Settings → General → Interaction → Prompt suggestions**.
 
 ## Install
 
@@ -78,10 +84,10 @@ Or via CLI:
 dsh plugin add github:SAIL-Fang/dsh-margin
 ```
 
-### Option 3: Install a pinned Release tag (`v1.3.1`)
+### Option 3: Install a pinned Release tag (`v1.4.0`)
 
 ```sh
-dsh plugin add github:SAIL-Fang/dsh-margin#v1.3.1
+dsh plugin add github:SAIL-Fang/dsh-margin#v1.4.0
 ```
 
 Restart DeepSeek Harness after installing so Host endpoints (`/api/dsh-side`, `dsh_side_notes`, `llm/stream` filter) activate.

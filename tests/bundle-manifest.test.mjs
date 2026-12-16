@@ -217,11 +217,13 @@ test('client.js loads cleanly in __ModuleLoader__, registers all tabs/slots/reso
   assert.equal(registeredResources.length, 1);
   assert.equal(registeredResources[0].protocol, 'dsh-side-chat');
   assert.equal(registeredDocumentPreviews.length, 0);
-  assert.equal(registeredSlots.length, 13);
+  assert.equal(registeredSlots.length, 15);
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.node' && s.meta.key === 'user' && s.meta.priority === -10));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.user.text.node' && s.meta.key === 'dshSideNotes'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.chat.text-interaction' && s.meta.key === 'quote' && s.meta.priority === -10));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.input.dock' && s.meta.id === 'dsh-margin-prompt-suggestions'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'conversation.input.dock' && s.meta.id === 'dsh-side-composer-notes'));
+  assert.ok(registeredSlots.some((s) => s.meta.name === 'settings.general.group.interaction.item' && s.meta.id === 'dsh-margin-prompt-suggestions'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.tab.document' && s.meta.key === '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html' && s.meta.priority === -10));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'sidebar.right.tab.document.actions' && s.meta.id === 'dsh-side-doc-annotate'));
   assert.ok(registeredSlots.some((s) => s.meta.name === 'shell.overlay'));

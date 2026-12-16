@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { SideStoreError } from './side-store.js';
 import { extractRewoundMem0Signals, purgeRewoundMem0Entries } from './mem0-cleanup.js';
 import {
@@ -43,7 +44,10 @@ function stripInlineMarkerBlocks(message) {
         continue;
       }
       if (block.text.startsWith(REWIND_MARKER_TEXT)) {
-        const stripped = block.text.slice(REWIND_MARKER_TEXT.length);
+        let stripped = block.text;
+        while (stripped.startsWith(REWIND_MARKER_TEXT)) {
+          stripped = stripped.slice(REWIND_MARKER_TEXT.length);
+        }
         changed = true;
         if (stripped) nextContent.push({ ...block, text: stripped });
         continue;
@@ -182,6 +186,71 @@ function resolveAgentCwd(agent, session) {
   return '';
 }
 
+async function resolveSessionForRead(ctx, sessionId) {
+  try {
+    const agent = await resolveTargetAgent(ctx, sessionId);
+    if (agent?.session) return agent.session;
+  } catch {
+    // Fall back to direct session store lookup when agent is not live.
+  }
+  const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : ctx.sessions;
+  if (sessions && typeof sessions.get === 'function') {
+    const found = sessions.get(sessionId);
+    if (found) return found;
+  }
+  throw new SideStoreError('SESSION_UNAVAILABLE', `Unable to resolve session "${sessionId}"`, 404);
+}
+
+export async function readSessionFileAttachment(ctx, input = {}) {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  const attachmentId = typeof input.attachmentId === 'string' ? input.attachmentId.trim() : '';
+  if (!sessionId) throw new SideStoreError('INVALID_SESSION_ID', 'sessionId is required', 400);
+  if (!attachmentId) throw new SideStoreError('INVALID_ATTACHMENT_ID', 'attachmentId is required', 400);
+
+  const session = await resolveSessionForRead(ctx, sessionId);
+  const events = typeof session.snapshotEvents === 'function'
+    ? session.snapshotEvents()
+    : (Array.isArray(session.events) ? session.events : []);
+
+  let matchedRef = null;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev || ev.type !== 'user/message') continue;
+    const blocks = Array.isArray(ev.data?.content) ? ev.data.content : [];
+    for (const block of blocks) {
+      if (block?.type === 'file' && block.attachment?.attachmentId === attachmentId) {
+        matchedRef = block.attachment;
+        break;
+      }
+    }
+    if (matchedRef) break;
+  }
+  if (!matchedRef) {
+    throw new SideStoreError('ATTACHMENT_NOT_FOUND', `File attachment "${attachmentId}" not found in session`, 404);
+  }
+
+  const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : ctx.attachments;
+  if (!attachments) {
+    throw new SideStoreError('ATTACHMENTS_UNAVAILABLE', 'Attachment storage service is unavailable', 503);
+  }
+
+  if (typeof attachments.readFileStream === 'function') {
+    const chunks = [];
+    for await (const chunk of attachments.readFileStream(matchedRef)) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return { attachment: matchedRef, data: Buffer.concat(chunks) };
+  }
+  if (typeof attachments.fileHostPath === 'function') {
+    const hostPath = attachments.fileHostPath(matchedRef);
+    if (hostPath) {
+      const data = await readFile(hostPath);
+      return { attachment: matchedRef, data };
+    }
+  }
+  throw new SideStoreError('ATTACHMENTS_UNAVAILABLE', 'Attachment reader is unavailable', 503);
+}
+
 export async function inspectRewindChanges(ctx, input = {}) {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
   if (!sessionId) {
@@ -311,6 +380,9 @@ export async function rewindSessionInPlace(ctx, store, input = {}) {
     }
 
     const hiddenTurns = await store.recordHiddenTurns(sessionId, plan.droppedTurns);
+    if (typeof store.clearPromptSuggestions === 'function') {
+      await store.clearPromptSuggestions(sessionId);
+    }
     return {
       sessionId,
       replacementSeq: appended?.seq ?? null,

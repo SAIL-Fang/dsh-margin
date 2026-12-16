@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import test from 'node:test';
+import {
+  createOptionsStreamFilter,
+  derivePickedOptions,
+  extractTrailingOptions,
+  toggleSuggestionInDraft,
+} from '../src/shared/prompt-suggestions.js';
+import {
+  PROMPT_SUGGESTIONS_CONTEXT_NAME,
+  PROMPT_SUGGESTIONS_SECTION_NAME,
+  registerPromptSuggestionsSystemPrompt,
+  shouldInterceptLlmCallForSuggestions,
+  wrapLlmStreamForPromptSuggestions,
+} from '../src/host/prompt-suggestions.js';
+import { REWIND_MARKER_TEXT, stripRewindMarkersFromLlmOptions } from '../src/host/rewind.js';
+import { SideStore } from '../src/host/side-store.js';
+import { createHttpApiHandler } from '../src/host/http-api.js';
+import { createPromptSuggestionsComponents } from '../src/client/prompt-suggestions.js';
+
+test('extractTrailingOptions parses standalone, fullwidth, bold, and glued markers while ignoring code and mid-text prose', () => {
+  const std = extractTrailingOptions('已完成修改。\n\n[OPTIONS: 改回 still_true，并补上任务提示 | 只把那条改回 still_true | 先不改]');
+  assert.equal(std.matched, true);
+  assert.equal(std.cleanText, '已完成修改。');
+  assert.deepEqual(std.options, ['改回 still_true，并补上任务提示', '只把那条改回 still_true', '先不改']);
+
+  const fullwidth = extractTrailingOptions('好的。\n**[OPTIONS：运行测试 ｜ 直接提交]**\n');
+  assert.equal(fullwidth.matched, true);
+  assert.equal(fullwidth.cleanText, '好的。');
+  assert.deepEqual(fullwidth.options, ['运行测试', '直接提交']);
+
+  const glued = extractTrailingOptions('Done. [OPTIONS: Show diff | Commit now]');
+  assert.equal(glued.matched, true);
+  assert.equal(glued.cleanText, 'Done.');
+  assert.deepEqual(glued.options, ['Show diff', 'Commit now']);
+
+  // Fenced code block must NOT match.
+  const fenced = extractTrailingOptions('示例：\n```\n[OPTIONS: A | B]\n```');
+  assert.equal(fenced.matched, false);
+  assert.deepEqual(fenced.options, []);
+
+  // Inline backtick must NOT match.
+  const inlineCode = extractTrailingOptions('写法是 `[OPTIONS: A | B]`');
+  assert.equal(inlineCode.matched, false);
+
+  // Prose continuing after marker must NOT match.
+  const midProse = extractTrailingOptions('[OPTIONS: A | B] explains the syntax.');
+  assert.equal(midProse.matched, false);
+});
+
+test('createOptionsStreamFilter strips trailing [OPTIONS:] cleanly across arbitrary chunk splits without losing normal text', () => {
+  const filter = createOptionsStreamFilter();
+  const chunks = ['这是回答的正文。', '\n', '\n', '[OPT', 'IONS: 选项一 | ', '选项二 | 选项三]'];
+  let streamed = '';
+  for (const c of chunks) {
+    streamed += filter.push(c);
+  }
+  const done = filter.finish();
+  streamed += done.flushDelta;
+  assert.equal(done.matched, true);
+  assert.equal(done.finalText, '这是回答的正文。');
+  assert.equal(streamed, '这是回答的正文。');
+  assert.deepEqual(done.options, ['选项一', '选项二', '选项三']);
+
+  // False-positive bracket prefix flushes cleanly.
+  const f2 = createOptionsStreamFilter();
+  let s2 = '';
+  for (const c of ['Look at ', '[O', 'bject] and ', '[OPTIONS: A | B]', ' in prose.']) {
+    s2 += f2.push(c);
+  }
+  const d2 = f2.finish();
+  s2 += d2.flushDelta;
+  assert.equal(d2.matched, false);
+  assert.equal(s2, 'Look at [Object] and [OPTIONS: A | B] in prose.');
+});
+
+test('toggleSuggestionInDraft and derivePickedOptions handle CJK and English multi-select + removal + user prefix', () => {
+  const opts = ['改回 still_true，并补上任务提示', '只把那条改回 still_true', '先不改'];
+
+  const s1 = toggleSuggestionInDraft('', [], opts[0], opts);
+  assert.equal(s1.draft, '改回 still_true，并补上任务提示');
+  assert.deepEqual(s1.picked, [opts[0]]);
+
+  const s2 = toggleSuggestionInDraft(s1.draft, s1.picked, opts[1], opts);
+  assert.equal(s2.draft, '改回 still_true，并补上任务提示，只把那条改回 still_true');
+  assert.deepEqual(s2.picked, [opts[0], opts[1]]);
+  assert.deepEqual(derivePickedOptions(s2.draft, opts), [opts[0], opts[1]]);
+
+  // Removing the first picked option leaves only the second.
+  const s3 = toggleSuggestionInDraft(s2.draft, s2.picked, opts[0], opts);
+  assert.equal(s3.draft, '只把那条改回 still_true');
+  assert.deepEqual(s3.picked, [opts[1]]);
+
+  // Preserving a user-typed prefix.
+  const s4 = toggleSuggestionInDraft('顺便确认下', [], opts[2], opts);
+  assert.equal(s4.draft, '顺便确认下，先不改');
+  const s5 = toggleSuggestionInDraft(s4.draft, s4.picked, opts[2], opts);
+  assert.equal(s5.draft, '顺便确认下');
+
+  // English uses `, ` separator.
+  const enOpts = ['Run tests', 'Show diff'];
+  const e1 = toggleSuggestionInDraft('', [], enOpts[0], enOpts);
+  const e2 = toggleSuggestionInDraft(e1.draft, e1.picked, enOpts[1], enOpts);
+  assert.equal(e2.draft, 'Run tests, Show diff');
+});
+
+test('wrapLlmStreamForPromptSuggestions strips options, preserves replayState, and skips tool-calling steps', async () => {
+  async function* makeStream(items) {
+    for (const item of items) yield item;
+  }
+
+  const replayState = { response: { id: 'resp-1', signature: 'sig-xyz' } };
+  let completed = null;
+  const yielded = [];
+  for await (const chunk of wrapLlmStreamForPromptSuggestions(makeStream([
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'text-delta', index: 0, text: '核对完成。' },
+    { type: 'text-delta', index: 0, text: '\n\n[OPTIONS: 改回 still_true | 先不改]' },
+    { type: 'block-end', index: 0, block: { type: 'text', text: '核对完成。\n\n[OPTIONS: 改回 still_true | 先不改]' } },
+    { type: 'finish', reason: { kind: 'stop' }, replayState },
+  ]), { onComplete: (info) => { completed = info; } })) {
+    yielded.push(chunk);
+  }
+
+  const joinedDeltas = yielded.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+  assert.equal(joinedDeltas, '核对完成。');
+  const blockEnd = yielded.find((c) => c.type === 'block-end');
+  assert.equal(blockEnd.block.text, '核对完成。');
+  const finish = yielded.find((c) => c.type === 'finish');
+  assert.deepEqual(finish.replayState, replayState);
+  assert.equal(completed.hasToolCalls, false);
+  assert.equal(completed.finishKind, 'stop');
+  assert.deepEqual(completed.options, ['改回 still_true', '先不改']);
+
+  // Tool-calling step flags hasToolCalls = true.
+  let toolCompleted = null;
+  for await (const _chunk of wrapLlmStreamForPromptSuggestions(makeStream([
+    { type: 'block-start', index: 0, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index: 0, id: 'call-1', name: 'read', argumentsDelta: '{}' },
+    { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call-1', name: 'read', arguments: '{}' } },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
+  ]), { onComplete: (info) => { toolCompleted = info; } })) {
+    // drain
+  }
+  assert.equal(toolCompleted.hasToolCalls, true);
+  assert.equal(toolCompleted.finishKind, 'tool-calls');
+});
+
+test('Host systemPrompt policy, SideStore settings, and HTTP API toggle suggestions cleanly and skip subagents', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-side-sug-'));
+  try {
+    const store = new SideStore({ storagePath: path.join(dir, 'store.json') });
+    await store.ensureLoaded();
+    assert.equal(store.isPromptSuggestionsEnabledSync(), true);
+
+    let registeredSection = null;
+    let registeredContext = null;
+    const fakeCtx = {
+      systemPrompt: {
+        section(def) {
+          registeredSection = def;
+          return () => {};
+        },
+        context(def) {
+          registeredContext = def;
+          return () => {};
+        },
+        getSectionOrder: () => 500,
+        getContextOrder: () => 900,
+      },
+      sessions: {
+        get: (id) => (id === 'sub-1' ? { header: { origin: 'subagent', delegationDepth: 1 } } : { header: {} }),
+      },
+    };
+    registerPromptSuggestionsSystemPrompt(fakeCtx, store);
+    assert.equal(registeredSection.name, PROMPT_SUGGESTIONS_SECTION_NAME);
+    assert.equal(registeredContext.name, PROMPT_SUGGESTIONS_CONTEXT_NAME);
+    assert.ok(registeredSection.text({ session: { header: {} } }).includes('[OPTIONS:'));
+    assert.ok(registeredContext.text({ session: { header: {} } }).includes('[OPTIONS:'));
+    assert.equal(registeredSection.text({ session: { header: { origin: 'subagent' } } }), '');
+    assert.equal(registeredContext.text({ session: { header: { origin: 'subagent' } } }), '');
+    assert.equal(shouldInterceptLlmCallForSuggestions(fakeCtx, { sessionId: 'main-1' }, store), true);
+    assert.equal(shouldInterceptLlmCallForSuggestions(fakeCtx, { sessionId: 'sub-1' }, store), false);
+    assert.equal(shouldInterceptLlmCallForSuggestions(fakeCtx, { sessionId: 'main-1', purpose: 'session-title' }, store), false);
+
+    // Save suggestions and verify via HTTP API GET bundle.
+    await store.setPromptSuggestions('main-1', ['继续优化', '提交代码'], 'k1');
+    let notified = 0;
+    const handler = createHttpApiHandler(store, { onSettingsUpdated: () => { notified += 1; } });
+    const getRes = await handler(new Request('http://localhost/api/dsh-side?sessionId=main-1'));
+    const getJson = await getRes.json();
+    assert.deepEqual(getJson.data.promptSuggestions.options, ['继续优化', '提交代码']);
+    assert.equal(getJson.data.settings.promptSuggestionsEnabled, true);
+
+    // Disable via settings.update.
+    const updRes = await handler(new Request('http://localhost/api/dsh-side', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'settings.update', promptSuggestionsEnabled: false }),
+    }));
+    const updJson = await updRes.json();
+    assert.equal(updJson.data.promptSuggestionsEnabled, false);
+    assert.equal(notified, 1);
+    assert.equal(registeredSection.text({ session: { header: {} } }), '');
+    assert.equal(registeredContext.text({ session: { header: {} } }), '');
+    assert.equal(shouldInterceptLlmCallForSuggestions(fakeCtx, { sessionId: 'main-1' }, store), false);
+
+    const llmOpts = {
+      messages: [{ role: 'user', content: [{ type: 'text', text: `${REWIND_MARKER_TEXT}${REWIND_MARKER_TEXT}真实问题` }] }],
+    };
+    assert.equal(stripRewindMarkersFromLlmOptions(llmOpts), true);
+    assert.equal(llmOpts.messages[0].content[0].text, '真实问题');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('PromptSuggestionsBar supports single-click instant send, Shift+Click multi-select into composer, darkened state, and ↑ send', async () => {
+  function createReactHarness() {
+    const states = [];
+    const refs = [];
+    let cursor = 0;
+    let refCursor = 0;
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      memo: (fn) => fn,
+      useState(init) {
+        const idx = cursor++;
+        if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+        const setter = (next) => {
+          states[idx] = typeof next === 'function' ? next(states[idx]) : next;
+        };
+        return [states[idx], setter];
+      },
+      useRef(init) {
+        const idx = refCursor++;
+        if (!(idx in refs)) refs[idx] = { current: init };
+        return refs[idx];
+      },
+      useMemo: (fn) => fn(),
+      useCallback: (fn) => fn,
+      useEffect: () => {},
+    };
+    const render = (Component, props) => {
+      cursor = 0;
+      refCursor = 0;
+      return Component(props);
+    };
+    return { React, render };
+  }
+  function findAll(tree, predicate, out = []) {
+    if (!tree || typeof tree !== 'object') return out;
+    if (Array.isArray(tree)) {
+      for (const item of tree) findAll(item, predicate, out);
+      return out;
+    }
+    if (predicate(tree)) out.push(tree);
+    if (tree.children) findAll(tree.children, predicate, out);
+    return out;
+  }
+
+  const { React, render } = createReactHarness();
+  const sent = [];
+  let draftText = '';
+  let enabled = true;
+  const controller = {
+    subscribe: () => () => {},
+    refresh: async () => {},
+    getPromptSuggestionsEnabled: () => enabled,
+    setPromptSuggestionsEnabled: async (next) => { enabled = next; return next; },
+    getPromptSuggestions: () => ({
+      options: ['改回 still_true，并补上任务提示', '只把那条改回 still_true', '先不改'],
+      sourceKey: 'turn-5',
+      updatedAt: 1,
+    }),
+    clearPromptSuggestions: async () => {},
+    sendSuggestionNow: async (sid, text) => {
+      sent.push({ sid, text });
+      return true;
+    },
+  };
+  const { PromptSuggestionsBar, PromptSuggestionsSettingsRow } = createPromptSuggestionsComponents(React, null, {
+    ctx: {},
+    controller,
+    translate: (k) => k,
+  });
+
+  const makeProps = (running = false) => ({
+    sessionId: 'sess-sug',
+    useSession: (sel) => sel({ running, removed: false, subagent: null }),
+    useInput: (sel) => sel({ draft: draftText }),
+    useChat: (sel) => sel({
+      order: ['n1'],
+      nodes: {
+        get: () => ({
+          kind: 'assistant-step',
+          visibility: 'visible',
+          anchorSeq: 5,
+          data: { status: 'settled', turn: 1, step: 1, blocks: [{ kind: 'text', text: '完成。' }] },
+        }),
+      },
+    }),
+    inputActions: {
+      setDraft: (next) => { draftText = next; },
+    },
+  });
+
+  // Hidden while running.
+  assert.equal(render(PromptSuggestionsBar, makeProps(true)), null);
+
+  // Visible when idle: 3 SuggestionChip children.
+  let tree = render(PromptSuggestionsBar, makeProps(false));
+  let chips = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SuggestionChip');
+  assert.equal(chips.length, 3);
+  assert.equal(chips[0].props.isPicked, false);
+  assert.equal(chips[0].props.multiActive, false);
+
+  // Shift+Click first chip -> selects into composer and turns multiActive/picked true!
+  chips[0].props.onSingleClick(chips[0].props.option, { shiftKey: true });
+  assert.equal(draftText, '改回 still_true，并补上任务提示');
+
+  tree = render(PromptSuggestionsBar, makeProps(false));
+  chips = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SuggestionChip');
+  assert.equal(chips[0].props.isPicked, true);
+  assert.equal(chips[0].props.multiActive, true);
+
+  // Click second chip while multiActive -> appends to composer!
+  chips[1].props.onSingleClick(chips[1].props.option, { shiftKey: false });
+  assert.equal(draftText, '改回 still_true，并补上任务提示，只把那条改回 still_true');
+
+  tree = render(PromptSuggestionsBar, makeProps(false));
+  chips = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SuggestionChip');
+  assert.equal(chips[0].props.isPicked, true);
+  assert.equal(chips[1].props.isPicked, true);
+  assert.equal(chips[2].props.isPicked, false);
+
+  // Click split ↑ send button on a picked chip -> sends combined composer text and clears draft!
+  await chips[1].props.onSendNow(chips[1].props.option, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, '改回 still_true，并补上任务提示，只把那条改回 still_true');
+  assert.equal(draftText, '');
+
+  // Fresh instance: normal single click (no Shift) immediately sends single option!
+  const harness2 = createReactHarness();
+  const { PromptSuggestionsBar: Bar2 } = createPromptSuggestionsComponents(harness2.React, null, {
+    ctx: {},
+    controller,
+    translate: (k) => k,
+  });
+  draftText = '';
+  const tree2 = harness2.render(Bar2, makeProps(false));
+  const chips2 = findAll(tree2, (n) => typeof n.type === 'function' && n.type.name === 'SuggestionChip');
+  await chips2[2].props.onSingleClick(chips2[2].props.option, { shiftKey: false });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].text, '先不改');
+
+  // Settings row toggles enabled flag.
+  const harness3 = createReactHarness();
+  const { PromptSuggestionsSettingsRow: Row } = createPromptSuggestionsComponents(harness3.React, null, {
+    ctx: {},
+    controller,
+    translate: (k) => k,
+  });
+  const rowTree = harness3.render(Row, {});
+  const sw = findAll(rowTree, (n) => n.type === 'button' && n.props.role === 'switch')[0];
+  assert.equal(sw.props['aria-checked'], 'true');
+  await sw.props.onClick();
+  assert.equal(enabled, false);
+});

@@ -51,6 +51,8 @@ function emptyState() {
     annotations: {},
     sideChats: {},
     hiddenTurns: {},
+    promptSuggestions: {},
+    settings: { promptSuggestionsEnabled: true },
   };
 }
 
@@ -87,11 +89,21 @@ export class SideStore {
         const hiddenTurns = parsed.hiddenTurns && typeof parsed.hiddenTurns === 'object' && !Array.isArray(parsed.hiddenTurns)
           ? parsed.hiddenTurns
           : {};
+        const promptSuggestions = parsed.promptSuggestions && typeof parsed.promptSuggestions === 'object' && !Array.isArray(parsed.promptSuggestions)
+          ? parsed.promptSuggestions
+          : {};
+        const rawSettings = parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+          ? parsed.settings
+          : {};
         this.state = {
           version: 1,
           annotations: { ...annotations },
           sideChats: { ...sideChats },
           hiddenTurns: { ...hiddenTurns },
+          promptSuggestions: { ...promptSuggestions },
+          settings: {
+            promptSuggestionsEnabled: rawSettings.promptSuggestionsEnabled !== false,
+          },
         };
       }
     } catch (error) {
@@ -126,6 +138,69 @@ export class SideStore {
     return Boolean(this.state.sideChats && Object.prototype.hasOwnProperty.call(this.state.sideChats, sessionId));
   }
 
+  isPromptSuggestionsEnabledSync() {
+    return this.state.settings?.promptSuggestionsEnabled !== false;
+  }
+
+  getSettingsSync() {
+    return {
+      promptSuggestionsEnabled: this.isPromptSuggestionsEnabledSync(),
+    };
+  }
+
+  async updateSettings(patch = {}) {
+    await this.ensureLoaded();
+    if (!this.state.settings || typeof this.state.settings !== 'object') {
+      this.state.settings = { promptSuggestionsEnabled: true };
+    }
+    if (typeof patch.promptSuggestionsEnabled === 'boolean') {
+      this.state.settings.promptSuggestionsEnabled = patch.promptSuggestionsEnabled;
+    }
+    await this._persist();
+    return this.getSettingsSync();
+  }
+
+  getPromptSuggestionsSync(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const entry = this.state.promptSuggestions?.[sessionId];
+    if (!entry || !Array.isArray(entry.options) || entry.options.length === 0) return null;
+    return {
+      options: [...entry.options],
+      sourceKey: typeof entry.sourceKey === 'string' ? entry.sourceKey : '',
+      updatedAt: Number(entry.updatedAt || 0),
+    };
+  }
+
+  async setPromptSuggestions(sessionId, options, sourceKey = '') {
+    await this.ensureLoaded();
+    const sid = sanitizeString(sessionId, 200);
+    if (!sid) return null;
+    const cleaned = (Array.isArray(options) ? options : [])
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (!this.state.promptSuggestions) this.state.promptSuggestions = {};
+    if (cleaned.length === 0) {
+      if (Object.prototype.hasOwnProperty.call(this.state.promptSuggestions, sid)) {
+        delete this.state.promptSuggestions[sid];
+        await this._persist();
+      }
+      return null;
+    }
+    const record = {
+      options: cleaned,
+      sourceKey: typeof sourceKey === 'string' && sourceKey ? sourceKey : `sug-${Date.now()}`,
+      updatedAt: Date.now(),
+    };
+    this.state.promptSuggestions[sid] = record;
+    await this._persist();
+    return record;
+  }
+
+  async clearPromptSuggestions(sessionId) {
+    return this.setPromptSuggestions(sessionId, []);
+  }
+
   async getSessionBundle(sessionId, options = {}) {
     await this.ensureLoaded();
     const sid = sanitizeString(sessionId, 200);
@@ -142,6 +217,8 @@ export class SideStore {
     const sideChats = this._listSideChatsSync(ownerSessionId);
     const hiddenTurns = Array.isArray(this.state.hiddenTurns?.[sid]) ? [...this.state.hiddenTurns[sid]] : [];
     const allSideChatIds = Object.keys(this.state.sideChats || {});
+    const promptSuggestions = this.getPromptSuggestionsSync(sid);
+    const settings = this.getSettingsSync();
     return {
       sessionId: sid,
       annotations,
@@ -150,6 +227,8 @@ export class SideStore {
       forkInfo,
       hiddenTurns,
       allSideChatIds,
+      promptSuggestions,
+      settings,
     };
   }
 
@@ -379,7 +458,12 @@ export class SideStore {
     if (this.state.hiddenTurns && Object.prototype.hasOwnProperty.call(this.state.hiddenTurns, sid)) {
       delete this.state.hiddenTurns[sid];
     }
-    if (existed || removedAnnotations > 0) {
+    let removedSuggestions = false;
+    if (this.state.promptSuggestions && Object.prototype.hasOwnProperty.call(this.state.promptSuggestions, sid)) {
+      delete this.state.promptSuggestions[sid];
+      removedSuggestions = true;
+    }
+    if (existed || removedAnnotations > 0 || removedSuggestions) {
       await this._persist();
     }
     return { removed: existed, sideSessionId: sid, removedAnnotations };

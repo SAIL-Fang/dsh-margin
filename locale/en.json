@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "dsh-margin",
-    "description": "Inline text selection annotations, latest-message in-place editing (with /skill completion and image preservation), visual document preview annotations for PPT/Word/PDF/Image/HTML, Codex-style sidebar forked chat, and Cmd+F in-session search.",
+    "description": "Liquid Glass follow-up prompt suggestions (single-click send & Shift+Click multi-select), latest-message in-place editing (with image/file paste, drop, upload & auto-flip /skill picker), inline text & visual document annotations (PPT/Word/PDF/Image/HTML), Codex-style sidebar forked chat, and Cmd+F in-session search.",
     "detail": "docs/DETAIL.md"
   }
 }

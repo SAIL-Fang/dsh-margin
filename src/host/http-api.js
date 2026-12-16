@@ -18,10 +18,32 @@ export function createHttpApiHandler(store, options = {}) {
   const discardSideChat = typeof options.discardSideChat === 'function' ? options.discardSideChat : null;
   const promoteSideChat = typeof options.promoteSideChat === 'function' ? options.promoteSideChat : null;
   const sanitizeSideChat = typeof options.sanitizeSideChat === 'function' ? options.sanitizeSideChat : null;
+  const readSessionFile = typeof options.readSessionFile === 'function' ? options.readSessionFile : null;
+  const onSettingsUpdated = typeof options.onSettingsUpdated === 'function' ? options.onSettingsUpdated : null;
   return async function handleSideRequest(request) {
     try {
       const url = new URL(request.url, 'http://localhost');
       if (request.method === 'GET') {
+        if (url.searchParams.get('action') === 'attachment.readFile') {
+          if (!readSessionFile) {
+            return jsonResponse(503, {
+              ok: false,
+              error: { code: 'ATTACHMENTS_UNAVAILABLE', message: 'File attachment reader is unavailable' },
+            });
+          }
+          const sessionId = url.searchParams.get('sessionId') || '';
+          const attachmentId = url.searchParams.get('attachmentId') || '';
+          const { attachment, data } = await readSessionFile({ sessionId, attachmentId });
+          return new Response(data, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Dsh-Side-File-Name': encodeURIComponent(attachment?.name || 'file'),
+            },
+          });
+        }
         const sessionId = url.searchParams.get('sessionId') || '';
         const includeParent = url.searchParams.get('includeParent') !== '0';
         const data = await store.getSessionBundle(sessionId, { includeParent });
@@ -118,6 +140,16 @@ export function createHttpApiHandler(store, options = {}) {
           data = { count: chosen.length, text };
           break;
         }
+        case 'settings.update':
+          data = await store.updateSettings(payload);
+          if (onSettingsUpdated) {
+            try { onSettingsUpdated(data); } catch { /* ignore */ }
+          }
+          break;
+        case 'suggestions.clear':
+          await store.clearPromptSuggestions(payload.sessionId);
+          data = { cleared: true, sessionId: payload.sessionId || '' };
+          break;
         default:
           return jsonResponse(400, {
             ok: false,

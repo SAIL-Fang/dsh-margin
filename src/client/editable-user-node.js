@@ -1,6 +1,96 @@
 import { matchAttachedAnnotationsBlock } from '../shared/review-formatter.js';
 import { createEditSkillPicker, editSkillKeyAction } from './edit-skill-picker.js';
 
+const ACCEPTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+export function inferEditableImageMediaType(file) {
+  if (!file || typeof file !== 'object') return '';
+  const rawType = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
+  if (ACCEPTED_IMAGE_MEDIA_TYPES.has(rawType)) return rawType;
+  if (rawType === 'image/jpg') return 'image/jpeg';
+  const name = typeof file.name === 'string' ? file.name.trim().toLowerCase() : '';
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return '';
+  const ext = name.slice(dot + 1);
+  switch (ext) {
+    case 'png': return 'image/png';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'webp': return 'image/webp';
+    case 'gif': return 'image/gif';
+    default: return '';
+  }
+}
+
+export function extractFilesFromDataTransfer(transfer) {
+  const files = [];
+  let skippedDirectories = 0;
+  if (!transfer || typeof transfer !== 'object') {
+    return { files, skippedDirectories };
+  }
+  const items = transfer.items;
+  if (items && typeof items.length === 'number' && items.length > 0) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item || item.kind !== 'file') continue;
+      if (typeof item.webkitGetAsEntry === 'function') {
+        try {
+          if (item.webkitGetAsEntry()?.isDirectory === true) {
+            skippedDirectories += 1;
+            continue;
+          }
+        } catch {
+          // Ignore webkitGetAsEntry errors on unsupported runtimes.
+        }
+      }
+      const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+      if (file) files.push(file);
+    }
+    if (files.length > 0 || skippedDirectories > 0) {
+      return { files, skippedDirectories };
+    }
+  }
+  const fileList = transfer.files;
+  if (fileList && typeof fileList.length === 'number' && fileList.length > 0) {
+    for (let i = 0; i < fileList.length; i += 1) {
+      const file = fileList[i];
+      if (file) files.push(file);
+    }
+  }
+  return { files, skippedDirectories };
+}
+
+function hasFilesInTransfer(transfer) {
+  if (!transfer || typeof transfer !== 'object') return false;
+  const types = transfer.types;
+  if (types) {
+    if (typeof types.includes === 'function' && types.includes('Files')) return true;
+    if (typeof types.contains === 'function' && types.contains('Files')) return true;
+    if (typeof types.length === 'number') {
+      for (let i = 0; i < types.length; i += 1) {
+        if (types[i] === 'Files') return true;
+      }
+    }
+  }
+  return Boolean(transfer.files && transfer.files.length > 0);
+}
+
+function formatAttachmentBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n >= 10 * 1024 ? 0 : 1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+function extractFileExt(name) {
+  if (typeof name !== 'string') return '';
+  const base = name.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return '';
+  return base.slice(dot + 1).toUpperCase().slice(0, 8);
+}
+
 function extractContentParts(content) {
   const texts = [];
   const attachments = [];
@@ -34,6 +124,33 @@ export function extractEditableImages(content) {
   return items;
 }
 
+export function extractEditableAttachments(content) {
+  const items = [];
+  const list = Array.isArray(content) ? content : [];
+  for (let i = 0; i < list.length; i += 1) {
+    const block = list[i];
+    if (!block || typeof block !== 'object') continue;
+    if (block.type === 'image' && block.attachment !== undefined) {
+      const attId = block.attachment?.attachmentId || 'img';
+      items.push({
+        key: `${attId}:${i}`,
+        kind: 'image',
+        source: 'existing',
+        attachment: block.attachment,
+      });
+    } else if (block.type === 'file' && block.attachment !== undefined) {
+      const attId = block.attachment?.attachmentId || 'file';
+      items.push({
+        key: `file:${attId}:${i}`,
+        kind: 'file',
+        source: 'existing',
+        attachment: block.attachment,
+      });
+    }
+  }
+  return items;
+}
+
 function formatMessageClock(ts) {
   if (!ts) return '';
   try {
@@ -57,7 +174,81 @@ function formatLocaleTemplate(template, vars) {
   ));
 }
 
-export function createEditableUserMessageNodeView(React, { ctx, controller, translate }) {
+const SKILL_MENU_MIN_BELOW = 190;
+const SKILL_MENU_MAX_HEIGHT = 240;
+const SKILL_MENU_GAP = 6;
+
+export function computeSkillMenuLayout(editorRect, viewport) {
+  if (!editorRect || !viewport) return null;
+  const viewTop = Number.isFinite(viewport.top) ? viewport.top : 56;
+  const viewBottom = Number.isFinite(viewport.bottom) ? viewport.bottom : (viewport.height || 768);
+  const viewHeight = Number.isFinite(viewport.height) ? viewport.height : 768;
+  const viewWidth = Number.isFinite(viewport.width) ? viewport.width : 1024;
+
+  const spaceBelow = Math.max(0, viewBottom - editorRect.bottom - SKILL_MENU_GAP - 8);
+  const spaceAbove = Math.max(0, editorRect.top - viewTop - SKILL_MENU_GAP - 8);
+  const placement = spaceBelow < SKILL_MENU_MIN_BELOW && spaceAbove >= spaceBelow ? 'top' : 'bottom';
+  const available = placement === 'top' ? spaceAbove : spaceBelow;
+  const maxHeight = Math.min(SKILL_MENU_MAX_HEIGHT, Math.max(96, Math.floor(available)));
+  const width = Math.max(220, Math.min(editorRect.width || 420, viewWidth - 24));
+  const left = Math.max(12, Math.min(editorRect.left || 12, viewWidth - width - 12));
+
+  if (placement === 'top') {
+    return {
+      placement: 'top',
+      left,
+      width,
+      bottom: Math.max(12, viewHeight - editorRect.top + SKILL_MENU_GAP),
+      maxHeight,
+    };
+  }
+  return {
+    placement: 'bottom',
+    left,
+    width,
+    top: Math.max(12, editorRect.bottom + SKILL_MENU_GAP),
+    maxHeight,
+  };
+}
+
+function measureSkillMenuViewport(editorEl) {
+  const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+  let top = 56;
+  let bottom = winH;
+  if (!editorEl || typeof editorEl.closest !== 'function') {
+    return { top, bottom, width: winW, height: winH };
+  }
+  // Respect the composer bar below this conversation so the menu flips upward before colliding with it.
+  const sideRoot = editorEl.closest('[data-dsh-side-session-id]');
+  const scopeRoot = sideRoot || editorEl.closest('main') || (typeof document !== 'undefined' ? document : null);
+  const composer = scopeRoot?.querySelector?.('[data-composer-seat]');
+  if (composer && typeof composer.getBoundingClientRect === 'function') {
+    const cRect = composer.getBoundingClientRect();
+    if (cRect.height > 0 && cRect.top > top && cRect.top < bottom) {
+      bottom = cRect.top;
+    }
+  }
+  // Respect any scrollable ancestor top boundary (e.g. header bar / side-chat header).
+  let parent = editorEl.parentElement;
+  while (parent && parent !== document.body) {
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const ov = window.getComputedStyle(parent).overflowY;
+      if (ov === 'auto' || ov === 'scroll') {
+        const pRect = parent.getBoundingClientRect();
+        if (pRect.height > 80) {
+          top = Math.max(top, pRect.top);
+          bottom = Math.min(bottom, pRect.bottom);
+          break;
+        }
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return { top, bottom, width: winW, height: winH };
+}
+
+export function createEditableUserMessageNodeView(React, { ctx, controller, translate, ReactDOM = null }) {
   const h = React.createElement;
 
   function RewindDiskChangesBanner({ changes, notifyLlm, disabled, onToggleNotify }) {
@@ -144,13 +335,20 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
   }
 
   function EditableImageThumb({ item, loadImage, disabled, onRemove }) {
+    const isNew = item.source === 'new';
     const attachment = item.attachment;
-    const [src, setSrc] = React.useState(() => (
-      typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null
-    ));
+    const [src, setSrc] = React.useState(() => {
+      if (isNew) return item.previewUrl || null;
+      return typeof loadImage?.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
+    });
     const [failed, setFailed] = React.useState(false);
 
     React.useEffect(() => {
+      if (isNew) {
+        setSrc(item.previewUrl || null);
+        setFailed(false);
+        return undefined;
+      }
       if (typeof loadImage !== 'function') return undefined;
       const peeked = typeof loadImage.peek === 'function' ? (loadImage.peek(attachment) ?? null) : null;
       setSrc(peeked);
@@ -161,9 +359,9 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         .then((url) => { if (!cancelled) setSrc(url || null); })
         .catch(() => { if (!cancelled) setFailed(true); });
       return () => { cancelled = true; };
-    }, [attachment, loadImage]);
+    }, [isNew, item.previewUrl, attachment, loadImage]);
 
-    const label = attachment?.name || translate('edit.imageLabel');
+    const label = (isNew ? item.file?.name : attachment?.name) || translate('edit.imageLabel');
     const removeLabel = formatLocaleTemplate(translate('edit.removeImage'), { name: label });
 
     return h('div', { className: 'dsh-side-edit-img-item', 'data-dsh-side-edit-image': item.key },
@@ -193,20 +391,84 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
   }
 
+  function EditableFileChip({ item, disabled, onRemove }) {
+    const isNew = item.source === 'new';
+    const name = (isNew ? item.file?.name : item.attachment?.name) || translate('edit.fileLabel');
+    const bytes = isNew ? item.file?.size : item.attachment?.bytes;
+    const ext = extractFileExt(name);
+    const sizeText = formatAttachmentBytes(bytes);
+    const meta = [ext, sizeText].filter(Boolean).join(' · ');
+    const removeLabel = formatLocaleTemplate(translate('edit.removeFile'), { name });
+
+    return h('div', { className: 'dsh-side-edit-file-chip', 'data-dsh-side-edit-file': item.key, title: name },
+      h('svg', {
+        className: 'dsh-side-edit-file-icon',
+        viewBox: '0 0 16 16',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.4,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M4 2.2h5.2L12.8 5.8V13a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z' }),
+      h('path', { d: 'M9 2.3V6h3.7' })),
+      h('div', { className: 'dsh-side-edit-file-info' },
+        h('span', { className: 'dsh-side-edit-file-name' }, name),
+        meta ? h('span', { className: 'dsh-side-edit-file-meta' }, meta) : null),
+      h('button', {
+        type: 'button',
+        className: 'dsh-side-edit-file-remove',
+        disabled,
+        title: translate('edit.removeFileTooltip'),
+        'aria-label': removeLabel,
+        onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+        onClick: () => onRemove(item.key),
+      },
+      h('svg', {
+        viewBox: '0 0 12 12',
+        width: 10,
+        height: 10,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+  }
+
   function SkillEditorTextarea({
-    sessionId, draft, keptImages, loadImage, onRemoveImage, onChange, onCancel, onSave, disabled, canSave, error,
+    sessionId, draft, keptImages, attachments, loadImage, onRemoveImage, onRemoveAttachment, onAddFiles,
+    onChange, onCancel, onSave, disabled, canSave, error,
     diskChanges, notifyLlm, onToggleNotify,
   }) {
+    const editorRef = React.useRef(null);
     const textareaRef = React.useRef(null);
+    const fileInputRef = React.useRef(null);
     const listRef = React.useRef(null);
     const pickerRef = React.useRef(null);
+    const dragDepthRef = React.useRef(0);
     const composing = React.useRef(false);
     const lastSelection = React.useRef(null);
     const pendingCaret = React.useRef(null);
     const [menu, setMenu] = React.useState({ status: 'closed', items: [], index: 0 });
+    const [dragActive, setDragActive] = React.useState(false);
+    const [menuLayout, setMenuLayout] = React.useState(null);
     const listId = `dsh-side-edit-skills-${React.useId()}`;
     const hintId = `${listId}-hint`;
     const hasOptions = menu.status === 'ready' && menu.items.length > 0;
+    const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
+      : menu.status === 'error' ? 'edit.skillError'
+        : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
+    const menuOpen = hasOptions || Boolean(statusKey);
+
+    const attachmentList = Array.isArray(attachments)
+      ? attachments
+      : (Array.isArray(keptImages) ? keptImages.map((item) => ({ ...item, kind: 'image', source: 'existing' })) : []);
+    const removeAttachment = onRemoveAttachment || onRemoveImage;
 
     function placeCaret(el, caret) {
       // Focus/selection changes made by the editor itself must not open suggestions.
@@ -245,6 +507,27 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
     }, [menu.items, menu.index]);
 
+    React.useLayoutEffect(() => {
+      if (!menuOpen) {
+        setMenuLayout(null);
+        return undefined;
+      }
+      const measure = () => {
+        const el = editorRef.current;
+        if (!el || typeof el.getBoundingClientRect !== 'function') return;
+        const rect = el.getBoundingClientRect();
+        const viewport = measureSkillMenuViewport(el);
+        setMenuLayout(computeSkillMenuLayout(rect, viewport));
+      };
+      measure();
+      if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+      window.addEventListener('resize', measure);
+      document.addEventListener('scroll', measure, true);
+      return () => {
+        window.removeEventListener('resize', measure);
+        document.removeEventListener('scroll', measure, true);
+      };
+    }, [menuOpen, draft, menu.items.length]);
     function trackSelection(el) {
       if (disabled || composing.current || !el.matches(':focus')) return;
       const { value: text, selectionStart: start, selectionEnd: end } = el;
@@ -286,74 +569,87 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       e.stopPropagation();
     }
 
-    const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
-      : menu.status === 'error' ? 'edit.skillError'
-        : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
+    function handlePaste(e) {
+      if (disabled || typeof onAddFiles !== 'function') return;
+      const { files, skippedDirectories } = extractFilesFromDataTransfer(e.clipboardData);
+      if (files.length === 0 && skippedDirectories === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onAddFiles(files, { skippedDirectories });
+    }
 
-    return h('div', { className: 'dsh-side-user-editor' },
-      Array.isArray(keptImages) && keptImages.length > 0
-        ? h('div', {
-          className: 'dsh-side-edit-images',
-          role: 'group',
-          'aria-label': translate('edit.attachedImages'),
-        }, keptImages.map((item) => h(EditableImageThumb, {
-          key: item.key,
-          item,
-          loadImage,
-          disabled,
-          onRemove: onRemoveImage,
-        })))
-        : null,
-      h('textarea', {
-        ref: textareaRef,
-        className: 'dsh-side-user-editor-textarea',
-        value: draft,
-        readOnly: disabled,
-        placeholder: translate('edit.placeholder'),
-        rows: Math.min(10, Math.max(2, draft.split('\n').length)),
-        'aria-label': translate('edit.messageLabel'),
-        'aria-autocomplete': 'list',
-        'aria-haspopup': 'listbox',
-        'aria-controls': hasOptions ? listId : undefined,
-        'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
-        'aria-describedby': hintId,
-        onChange: (e) => {
-          onChange(e.currentTarget.value);
-          trackSelection(e.currentTarget);
-        },
-        onSelect: (e) => trackSelection(e.currentTarget),
-        onCompositionStart: () => {
-          composing.current = true;
-          pickerRef.current?.dismiss();
-        },
-        onCompositionEnd: (e) => {
-          composing.current = false;
-          trackSelection(e.currentTarget);
-        },
-        onBlur: () => pickerRef.current?.dismiss(),
-        onKeyDown: handleKeyDown,
-      }),
-      error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
-      h(RewindDiskChangesBanner, {
-        changes: diskChanges,
-        notifyLlm,
-        disabled,
-        onToggleNotify,
-      }),
-      h('div', { className: 'dsh-side-user-editor-footer' },
-        h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint')),
-        h('div', { className: 'dsh-side-user-editor-actions' },
-          h('button', {
-            type: 'button', className: 'dsh-side-btn', disabled, onClick: onCancel,
-          }, translate('edit.cancel')),
-          h('button', {
-            type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
-            disabled: disabled || !canSave, onClick: save,
-          }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
+    function handleDragEnter(e) {
+      if (disabled || typeof onAddFiles !== 'function') return;
+      if (!hasFilesInTransfer(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setDragActive(true);
+    }
+
+    function handleDragOver(e) {
+      if (disabled || typeof onAddFiles !== 'function') return;
+      if (!hasFilesInTransfer(e.dataTransfer)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
+      }
+    }
+
+    function handleDragLeave(e) {
+      if (!dragActive && dragDepthRef.current <= 0) return;
+      e.preventDefault();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setDragActive(false);
+      }
+    }
+
+    function handleDrop(e) {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+      if (disabled || typeof onAddFiles !== 'function') return;
+      const { files, skippedDirectories } = extractFilesFromDataTransfer(e.dataTransfer);
+      if (files.length === 0 && skippedDirectories === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onAddFiles(files, { skippedDirectories });
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+
+    function handleFileInputChange(e) {
+      const input = e.currentTarget;
+      const list = input?.files ? Array.from(input.files) : [];
+      if (input) input.value = '';
+      if (list.length > 0 && typeof onAddFiles === 'function') {
+        onAddFiles(list, { skippedDirectories: 0 });
+      }
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+
+    const skillPopoverContent = menuOpen
+      ? h('div', {
+        className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+        'data-dsh-side-ui': 'edit-skill-popover',
+        'data-placement': menuLayout?.placement || 'bottom',
+        style: menuLayout
+          ? {
+            position: 'fixed',
+            left: `${menuLayout.left}px`,
+            width: `${menuLayout.width}px`,
+            ...(menuLayout.placement === 'top'
+              ? { bottom: `${menuLayout.bottom}px` }
+              : { top: `${menuLayout.top}px` }),
+          }
+          : undefined,
+      },
       statusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(statusKey)) : null,
       hasOptions ? h('div', {
-        ref: listRef, id: listId, className: 'dsh-side-user-skill-list',
-        role: 'listbox', 'aria-label': translate('edit.skillList'),
+        ref: listRef,
+        id: listId,
+        className: 'dsh-side-user-skill-list',
+        style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
+        role: 'listbox',
+        'aria-label': translate('edit.skillList'),
       }, menu.items.map((item, index) => h('div', {
         key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
         role: 'option', 'aria-selected': index === menu.index,
@@ -363,7 +659,132 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         onClick: () => pick(index),
       }, `/${item.name}`, item.description ? h('span', {
         className: 'dsh-side-user-skill-description', title: item.description,
-      }, item.description) : null))) : null);
+      }, item.description) : null))) : null)
+      : null;
+
+    const renderedSkillPopover = skillPopoverContent
+      && menuLayout
+      && ReactDOM
+      && typeof ReactDOM.createPortal === 'function'
+      && typeof document !== 'undefined'
+      ? ReactDOM.createPortal(skillPopoverContent, document.body)
+      : skillPopoverContent;
+
+    return h('div', {
+      ref: editorRef,
+      className: `dsh-side-user-editor${dragActive ? ' dsh-side-user-editor--dragover' : ''}`,
+      onPaste: handlePaste,
+      onDragEnter: handleDragEnter,
+      onDragOver: handleDragOver,
+      onDragLeave: handleDragLeave,
+      onDrop: handleDrop,
+    },
+    h('input', {
+      ref: fileInputRef,
+      type: 'file',
+      multiple: true,
+      style: { display: 'none' },
+      'aria-hidden': 'true',
+      tabIndex: -1,
+      onChange: handleFileInputChange,
+    }),
+    dragActive
+      ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' }, translate('edit.dropHint'))
+      : null,
+    attachmentList.length > 0
+      ? h('div', {
+        className: 'dsh-side-edit-images',
+        role: 'group',
+        'aria-label': translate('edit.attachedItems'),
+      }, attachmentList.map((item) => (
+        item.kind === 'file'
+          ? h(EditableFileChip, {
+            key: item.key,
+            item,
+            disabled,
+            onRemove: removeAttachment,
+          })
+          : h(EditableImageThumb, {
+            key: item.key,
+            item,
+            loadImage,
+            disabled,
+            onRemove: removeAttachment,
+          })
+      )))
+      : null,
+    h('textarea', {
+      ref: textareaRef,
+      className: 'dsh-side-user-editor-textarea',
+      value: draft,
+      readOnly: disabled,
+      placeholder: translate('edit.placeholder'),
+      rows: Math.min(10, Math.max(2, draft.split('\n').length)),
+      'aria-label': translate('edit.messageLabel'),
+      'aria-autocomplete': 'list',
+      'aria-haspopup': 'listbox',
+      'aria-controls': hasOptions ? listId : undefined,
+      'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
+      'aria-describedby': hintId,
+      onChange: (e) => {
+        onChange(e.currentTarget.value);
+        trackSelection(e.currentTarget);
+      },
+      onSelect: (e) => trackSelection(e.currentTarget),
+      onCompositionStart: () => {
+        composing.current = true;
+        pickerRef.current?.dismiss();
+      },
+      onCompositionEnd: (e) => {
+        composing.current = false;
+        trackSelection(e.currentTarget);
+      },
+      onBlur: () => pickerRef.current?.dismiss(),
+      onKeyDown: handleKeyDown,
+    }),
+    error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
+    h(RewindDiskChangesBanner, {
+      changes: diskChanges,
+      notifyLlm,
+      disabled,
+      onToggleNotify,
+    }),
+    h('div', { className: 'dsh-side-user-editor-footer' },
+      h('div', { className: 'dsh-side-user-editor-tools' },
+        h('button', {
+          type: 'button',
+          className: 'dsh-side-edit-attach-btn',
+          disabled,
+          title: translate('edit.addAttachmentTooltip'),
+          'aria-label': translate('edit.addAttachmentTooltip'),
+          onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+          onClick: () => {
+            if (!disabled) fileInputRef.current?.click();
+          },
+        },
+        h('svg', {
+          viewBox: '0 0 16 16',
+          width: 14,
+          height: 14,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.5,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M13.2 7.4 7.9 12.7a3.4 3.4 0 0 1-4.8-4.8l5.7-5.7a2.2 2.2 0 1 1 3.1 3.1L6.2 11a1 1 0 0 1-1.4-1.4l4.9-4.9' })),
+        h('span', null, translate('edit.addAttachment'))),
+        h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint'))),
+      h('div', { className: 'dsh-side-user-editor-actions' },
+        h('button', {
+          type: 'button', className: 'dsh-side-btn', disabled, onClick: onCancel,
+        }, translate('edit.cancel')),
+        h('button', {
+          type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
+          disabled: disabled || !canSave, onClick: save,
+        }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
+    renderedSkillPopover);
   }
 
   return React.memo(function EditableUserMessageNodeView({
@@ -393,19 +814,42 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const [editing, setEditing] = React.useState(false);
     const [draft, setDraft] = React.useState('');
     const [preservedPrefix, setPreservedPrefix] = React.useState('');
-    const [keptImages, setKeptImages] = React.useState([]);
+    const [editAttachments, setEditAttachments] = React.useState([]);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [copied, setCopied] = React.useState(false);
     const [diskChanges, setDiskChanges] = React.useState(null);
     const [notifyLlm, setNotifyLlm] = React.useState(true);
     const restoreEditFocus = React.useRef(false);
-    const editButtonRef = React.useCallback(button => {
+    const newItemSeqRef = React.useRef(0);
+    const objectUrlsRef = React.useRef(new Map());
+    const editButtonRef = React.useCallback((button) => {
       if (button && restoreEditFocus.current) {
         restoreEditFocus.current = false;
         button.focus({ preventScroll: true });
       }
     }, []);
+
+    const revokeObjectUrlForKey = React.useCallback((key) => {
+      const url = objectUrlsRef.current.get(key);
+      if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+      }
+      objectUrlsRef.current.delete(key);
+    }, []);
+
+    const revokeAllObjectUrls = React.useCallback(() => {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        for (const url of objectUrlsRef.current.values()) {
+          try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+        }
+      }
+      objectUrlsRef.current.clear();
+    }, []);
+
+    React.useEffect(() => () => {
+      revokeAllObjectUrls();
+    }, [revokeAllObjectUrls]);
 
     React.useEffect(() => {
       if (!editing || typeof controller.inspectRewindChanges !== 'function') {
@@ -430,7 +874,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     }, [editing, sessionId, data.seq, node]);
 
     const parts = React.useMemo(() => extractContentParts(data.content), [data.content]);
-    const initialImages = React.useMemo(() => extractEditableImages(data.content), [data.content]);
+    const initialAttachments = React.useMemo(() => extractEditableAttachments(data.content), [data.content]);
     const prepared = React.useMemo(() => ({
       text: parts.text,
       attachments: parts.attachments,
@@ -448,6 +892,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         setError(translate('edit.busyError'));
         return;
       }
+      revokeAllObjectUrls();
       const raw = parts.text || '';
       const matched = matchAttachedAnnotationsBlock(raw, 0);
       if (matched && matched.data?.hasTrailingText) {
@@ -457,7 +902,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         setPreservedPrefix('');
         setDraft(raw);
       }
-      setKeptImages(initialImages);
+      setEditAttachments(initialAttachments);
       setError('');
       setDiskChanges(null);
       setNotifyLlm(true);
@@ -466,22 +911,71 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
 
     const handleCancel = () => {
       restoreEditFocus.current = true;
+      revokeAllObjectUrls();
       setEditing(false);
-      setKeptImages([]);
+      setEditAttachments([]);
       setDiskChanges(null);
       setError('');
     };
 
-    const handleRemoveImage = (imageKey) => {
-      setKeptImages((prev) => prev.filter((item) => item.key !== imageKey));
+    const handleRemoveAttachment = (itemKey) => {
+      revokeObjectUrlForKey(itemKey);
+      setEditAttachments((prev) => prev.filter((item) => item.key !== itemKey));
       if (error) setError('');
+    };
+
+    const handleAddFiles = (files, meta = {}) => {
+      const list = Array.isArray(files) ? files.filter(Boolean) : [];
+      if (list.length === 0) {
+        if (meta.skippedDirectories > 0) {
+          setError(translate('edit.directoryUnsupported'));
+        }
+        return;
+      }
+      const nextItems = [];
+      for (const file of list) {
+        newItemSeqRef.current += 1;
+        const seq = newItemSeqRef.current;
+        const mediaType = inferEditableImageMediaType(file);
+        if (mediaType) {
+          const key = `new-img:${seq}`;
+          let previewUrl = '';
+          if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            try {
+              previewUrl = URL.createObjectURL(file);
+              objectUrlsRef.current.set(key, previewUrl);
+            } catch {
+              previewUrl = '';
+            }
+          }
+          nextItems.push({
+            key,
+            kind: 'image',
+            source: 'new',
+            file,
+            mediaType,
+            previewUrl,
+          });
+        } else {
+          nextItems.push({
+            key: `new-file:${seq}`,
+            kind: 'file',
+            source: 'new',
+            file,
+          });
+        }
+      }
+      if (nextItems.length > 0) {
+        setEditAttachments((prev) => [...prev, ...nextItems]);
+        if (error) setError('');
+      }
     };
 
     const handleSaveAndSend = async () => {
       if (busy) return;
       const trimmedDraft = draft.trim();
       const combined = preservedPrefix ? `${preservedPrefix}${trimmedDraft}` : trimmedDraft;
-      if (!combined.trim() && keptImages.length === 0) return;
+      if (!combined.trim() && editAttachments.length === 0) return;
       if (running) {
         setError(translate('edit.busyError'));
         return;
@@ -491,15 +985,34 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       try {
         const targetSeq = typeof data.seq === 'number' ? data.seq : (typeof node?.anchorSeq === 'number' ? node.anchorSeq : undefined);
         const targetTurn = resolveTurnNumber(node);
+        const existingImages = editAttachments
+          .filter((item) => item.kind === 'image' && item.source === 'existing')
+          .map((item) => item.attachment);
+        const outgoingAttachments = editAttachments.map((item) => (
+          item.source === 'new'
+            ? {
+              kind: item.kind,
+              source: 'new',
+              file: item.file,
+              ...(item.mediaType ? { mediaType: item.mediaType } : {}),
+            }
+            : {
+              kind: item.kind,
+              source: 'existing',
+              attachment: item.attachment,
+            }
+        ));
         await controller.rewindAndResend(sessionId, {
           targetSeq,
           targetTurn,
           newText: combined,
           notifyLlm,
-          keptImages: keptImages.map((item) => item.attachment),
+          keptImages: existingImages,
+          attachments: outgoingAttachments,
         });
+        revokeAllObjectUrls();
         setEditing(false);
-        setKeptImages([]);
+        setEditAttachments([]);
         setDiskChanges(null);
       } catch (err) {
         if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -525,15 +1038,24 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const clock = formatMessageClock(data.time);
 
     if (editing) {
+      const keptImageItems = editAttachments.filter((item) => item.kind === 'image' && item.source === 'existing');
       return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
         h(SkillEditorTextarea, {
-          key: sessionId, sessionId, draft, keptImages, loadImage, error,
+          key: sessionId,
+          sessionId,
+          draft,
+          keptImages: keptImageItems,
+          attachments: editAttachments,
+          loadImage,
+          error,
           disabled: busy,
-          canSave: Boolean(draft.trim() || preservedPrefix || keptImages.length > 0),
+          canSave: Boolean(draft.trim() || preservedPrefix || editAttachments.length > 0),
           diskChanges,
           notifyLlm,
           onToggleNotify: setNotifyLlm,
-          onRemoveImage: handleRemoveImage,
+          onRemoveImage: handleRemoveAttachment,
+          onRemoveAttachment: handleRemoveAttachment,
+          onAddFiles: handleAddFiles,
           onChange: (text) => {
             setDraft(text);
             if (error) setError('');
@@ -566,7 +1088,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           : h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
             h('rect', { x: 5.5, y: 5.5, width: 8, height: 8, rx: 1.5 }),
             h('path', { d: 'M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5' }))),
-        !readOnly && isLatestUserTurn && (parts.text || initialImages.length > 0)
+        !readOnly && isLatestUserTurn && (parts.text || initialAttachments.length > 0)
           ? h('button', {
             ref: editButtonRef,
             type: 'button',

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createEditSkillPicker, editSkillKeyAction } from '../src/client/edit-skill-picker.js';
+import { computeSkillMenuLayout } from '../src/client/editable-user-node.js';
 import { SideClientController } from '../src/client/api-client.js';
 import { formatAttachedAnnotationsForSend, matchAttachedAnnotationsBlock } from '../src/shared/review-formatter.js';
 
@@ -156,4 +157,22 @@ test('catalog failure is recoverable; a missing catalog never prevents plain res
     [[{ type: 'text', text: 'plain text' }], 'queue'],
     [[{ type: 'text', text: '请用 /eli5' }], 'queue'],
   ]);
+});
+
+test('computeSkillMenuLayout flips upward near the bottom composer and stays downward near the top', () => {
+  const nearBottom = computeSkillMenuLayout(
+    { left: 260, top: 520, bottom: 650, width: 640 },
+    { top: 56, bottom: 680, width: 1280, height: 800 },
+  );
+  assert.equal(nearBottom.placement, 'top');
+  assert.equal(nearBottom.bottom, 800 - 520 + 6);
+  assert.ok(nearBottom.maxHeight >= 180 && nearBottom.maxHeight <= 240);
+
+  const nearTop = computeSkillMenuLayout(
+    { left: 260, top: 80, bottom: 190, width: 640 },
+    { top: 56, bottom: 680, width: 1280, height: 800 },
+  );
+  assert.equal(nearTop.placement, 'bottom');
+  assert.equal(nearTop.top, 196);
+  assert.equal(nearTop.maxHeight, 240);
 });

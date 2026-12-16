@@ -20,6 +20,7 @@ import { createHeaderActions } from './header-actions.js';
 import { createComposerNotesDock } from './composer-dock.js';
 import { createSentNotesUserText } from './sent-notes-node.js';
 import { createEditableUserMessageNodeView } from './editable-user-node.js';
+import { createPromptSuggestionsComponents } from './prompt-suggestions.js';
 import { createAnnotatableHtmlBody, parseSessionFileResourceAddress } from './html-preview.js';
 import { createDocumentAnnotateAction } from './document-annotate.js';
 import { HTML_ANNOTATE_PREVIEW_ID } from '../shared/visual-annotation.js';
@@ -153,6 +154,12 @@ export function createClientPlugin(React, ReactDOM = null) {
       translate,
     });
     const EditableUserMessageNodeView = createEditableUserMessageNodeView(React, {
+      ctx, controller, translate, ReactDOM,
+    });
+    const {
+      PromptSuggestionsBar,
+      PromptSuggestionsSettingsRow,
+    } = createPromptSuggestionsComponents(React, ReactDOM, {
       ctx, controller, translate,
     });
     const AnnotatableHtmlBody = createAnnotatableHtmlBody(React, {
@@ -384,10 +391,24 @@ export function createClientPlugin(React, ReactDOM = null) {
 
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
       name: 'conversation.input.dock',
+      id: 'dsh-margin-prompt-suggestions',
+      order: 95,
+      locale: LOCALE_NS,
+    }, PromptSuggestionsBar));
+
+    ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+      name: 'conversation.input.dock',
       id: 'dsh-side-composer-notes',
       order: 99,
       locale: LOCALE_NS,
     }, ComposerNotesDock));
+
+    ctx.slots.inject('settings.general.group.interaction.item', () => ctx.slots.register({
+      name: 'settings.general.group.interaction.item',
+      id: 'dsh-margin-prompt-suggestions',
+      order: 35,
+      locale: LOCALE_NS,
+    }, PromptSuggestionsSettingsRow));
 
     ctx.slots.inject('sidebar.right.tab.document', () => ctx.slots.register({
       name: 'sidebar.right.tab.document',

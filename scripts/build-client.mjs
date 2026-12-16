@@ -16,6 +16,7 @@ const ORDERED_MODULES = [
   'src/shared/review-formatter.js',
   'src/shared/fork-context.js',
   'src/shared/find-matches.js',
+  'src/shared/prompt-suggestions.js',
   'src/shared/locales.js',
   'src/client/styles.js',
   'src/client/html-preview.js',
@@ -31,6 +32,7 @@ const ORDERED_MODULES = [
   'src/client/sent-notes-node.js',
   'src/client/edit-skill-picker.js',
   'src/client/editable-user-node.js',
+  'src/client/prompt-suggestions.js',
   'src/client/main.js',
 ];
 

@@ -767,6 +767,74 @@ window.__ModuleLoader__.load({
 
       return undefined;
     }
+    function rebuildAttachedAnnotationsBlock(items, locale = 'zh') {
+      const list = Array.isArray(items) ? items.filter(Boolean) : [];
+      if (list.length === 0) return '';
+      const lang = String(locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      const heading = lang === 'zh'
+        ? `[附带 ${list.length} 条注释]`
+        : `[Attached ${list.length} annotation${list.length === 1 ? '' : 's'}]`;
+
+      const blocks = list.map((item, idx) => {
+        const headerSuffix = item.source ? ` (${item.source})` : '';
+        const quote = formatBlockquote(item.selectedText || '');
+        const comment = String(item.comment || '').trim();
+        const lines = [`${idx + 1}.${headerSuffix}`];
+        if (lang === 'zh') {
+          if (item.location) lines.push(`文件位置：${item.location}`);
+          if (item.selector) lines.push(`DOM 选择器：${item.selector}`);
+          if (quote) lines.push(`所选文本：\n${quote}`);
+          if (item.context) lines.push(`周边上下文：${item.context}`);
+          if (comment) lines.push(`用户评论：${comment}`);
+          return lines.join('\n');
+        }
+        if (item.location) lines.push(`File location: ${item.location}`);
+        if (item.selector) lines.push(`DOM selector: ${item.selector}`);
+        if (quote) lines.push(`Selected text:\n${quote}`);
+        if (item.context) lines.push(`Surrounding context: ${item.context}`);
+        if (comment) lines.push(`User comment: ${comment}`);
+        return lines.join('\n');
+      });
+
+      return `${NOTES_BLOCK_START}\n${heading}\n\n${blocks.join('\n\n')}\n${NOTES_BLOCK_END}`;
+    }
+    function extractEditableNotesBlock(rawText) {
+      const text = typeof rawText === 'string' ? rawText : '';
+      const matched = matchAttachedAnnotationsBlock(text, 0);
+      if (!matched || !matched.data || matched.data.count <= 0) {
+        return { notes: null, bodyText: text };
+      }
+      const rawSlice = text.slice(matched.start, matched.end).replace(/\n+$/, '');
+      const isZh = /\[附带\s+\d+\s*条/.test(rawSlice);
+      const items = Array.isArray(matched.data.items)
+        ? matched.data.items.map((item, idx) => ({
+          ...item,
+          key: `note-${idx}-${item.index || idx + 1}`,
+        }))
+        : [];
+      return {
+        notes: {
+          count: items.length > 0 ? items.length : matched.data.count,
+          items,
+          rawBlock: rawSlice,
+          dirty: false,
+          locale: isZh ? 'zh' : 'en',
+        },
+        bodyText: matched.data.hasTrailingText ? text.slice(matched.end) : '',
+      };
+    }
+    function combineEditableNotesAndDraft(notesState, draftText) {
+      const trimmedDraft = String(draftText || '').trim();
+      if (!notesState || !Array.isArray(notesState.items) || notesState.items.length === 0) {
+        return trimmedDraft;
+      }
+      const block = notesState.dirty
+        ? rebuildAttachedAnnotationsBlock(notesState.items, notesState.locale)
+        : String(notesState.rawBlock || '').trim();
+      if (!block) return trimmedDraft;
+      if (!trimmedDraft) return block;
+      return `${block}\n\n${trimmedDraft}`;
+    }
 
     // ---- src/shared/fork-context.js ----
     function summarizeSessionEventsForFork(entries) {
@@ -2924,6 +2992,20 @@ window.__ModuleLoader__.load({
       flex-wrap: wrap;
       align-items: center;
       gap: 8px;
+    }
+
+    .dsh-side-edit-notes-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dsh-side-edit-notes-chip {
+      height: 30px;
+      padding: 0 6px 0 10px;
+      border-radius: 999px;
+      font-size: 12.5px;
     }
 
     .dsh-side-edit-img-item {
@@ -8894,15 +8976,23 @@ window.__ModuleLoader__.load({
           && !historyState.running
           && historyState.pendingCount === 0;
 
-        const scopedCss = hideInherited && sideSessionId
-          ? historyState.inheritedTurns
-            .map((t) => `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`)
-            .concat([
-              `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
-              `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
-            ])
-            .join('\n')
-          : '';
+        const hiddenRewoundTurns = sideSessionId ? controller.getHiddenTurns(sideSessionId) : [];
+        const cssLines = [];
+        if (hideInherited && sideSessionId) {
+          for (const t of historyState.inheritedTurns) {
+            cssLines.push(`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`);
+          }
+          cssLines.push(
+            `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
+            `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
+          );
+        }
+        if (sideSessionId && hiddenRewoundTurns.length > 0) {
+          for (const t of hiddenRewoundTurns) {
+            cssLines.push(`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`);
+          }
+        }
+        const scopedCss = cssLines.join('\n');
 
         return h(React.Fragment, null,
           scopedCss ? h('style', { 'data-dsh-side-inherited': sideSessionId }, scopedCss) : null,
@@ -10848,8 +10938,237 @@ window.__ModuleLoader__.load({
           h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
       }
 
+      function EditableNotesCapsule({
+        notes, disabled, onRemoveAll, onRemoveOne, onUpdateComment,
+      }) {
+        const [open, setOpen] = React.useState(false);
+        const [pinned, setPinned] = React.useState(false);
+        const [editingKey, setEditingKey] = React.useState(null);
+        const [editText, setEditText] = React.useState('');
+        const [rect, setRect] = React.useState(null);
+        const chipRef = React.useRef(null);
+        const cardRef = React.useRef(null);
+        const closeTimerRef = React.useRef(null);
+
+        const items = Array.isArray(notes?.items) ? notes.items : [];
+        const count = items.length;
+
+        const measure = React.useCallback(() => {
+          if (!chipRef.current || typeof chipRef.current.getBoundingClientRect !== 'function') return;
+          const r = chipRef.current.getBoundingClientRect();
+          setRect({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width });
+        }, []);
+
+        React.useEffect(() => () => {
+          if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+        }, []);
+
+        React.useEffect(() => {
+          if (!open) return undefined;
+          measure();
+          const onDown = (event) => {
+            const target = event.target instanceof Node ? event.target : null;
+            if (chipRef.current?.contains(target) || cardRef.current?.contains(target)) return;
+            setOpen(false);
+            setPinned(false);
+            setEditingKey(null);
+          };
+          const onKey = (event) => {
+            if (event.key === 'Escape') {
+              setOpen(false);
+              setPinned(false);
+              setEditingKey(null);
+            }
+          };
+          document.addEventListener('pointerdown', onDown, true);
+          document.addEventListener('keydown', onKey, true);
+          window.addEventListener('resize', measure);
+          return () => {
+            document.removeEventListener('pointerdown', onDown, true);
+            document.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('resize', measure);
+          };
+        }, [open, measure]);
+
+        React.useEffect(() => {
+          if (count === 0 && open) {
+            setOpen(false);
+            setPinned(false);
+            setEditingKey(null);
+          }
+        }, [count, open]);
+
+        if (count <= 0) return null;
+
+        const cancelClose = () => {
+          if (closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+          }
+        };
+
+        const scheduleClose = () => {
+          if (pinned || editingKey) return;
+          cancelClose();
+          closeTimerRef.current = setTimeout(() => {
+            closeTimerRef.current = null;
+            setOpen(false);
+          }, 180);
+        };
+
+        const suffix = items.every((item) => !item.comment)
+          ? translate('dock.snippetCountSuffix')
+          : translate('dock.noteCountSuffix');
+
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+        const cardWidth = Math.min(440, Math.max(280, vw - 24));
+        const cardLeft = rect ? Math.max(12, Math.min(rect.left, vw - cardWidth - 12)) : 16;
+        const placeAbove = rect ? rect.top > 260 : true;
+        const cardStyle = rect
+          ? (placeAbove
+            ? { left: `${cardLeft}px`, bottom: `${Math.max(16, vh - rect.top + 8)}px`, width: `${cardWidth}px` }
+            : { left: `${cardLeft}px`, top: `${Math.min(vh - 140, rect.bottom + 8)}px`, width: `${cardWidth}px` })
+          : { left: '16px', top: '16px', width: `${cardWidth}px` };
+
+        const card = open && rect
+          ? h('div', {
+            ref: cardRef,
+            className: 'dsh-side-dock-card dsh-side-sent-card',
+            'data-dsh-side-ui': 'edit-notes-card',
+            style: cardStyle,
+            onMouseEnter: cancelClose,
+            onMouseLeave: scheduleClose,
+          },
+          h('div', { className: 'dsh-side-dock-list' },
+            items.map((item, idx) => {
+              const isEditing = editingKey === item.key;
+              return h('div', { key: item.key || idx, className: 'dsh-side-dock-item' },
+                h('div', { className: 'dsh-side-dock-num' }, `${idx + 1}.`),
+                h('div', { className: 'dsh-side-dock-content' },
+                  h('div', { className: 'dsh-side-dock-item-top' },
+                    h('div', { className: 'dsh-side-dock-label' },
+                      item.selector ? translate('dock.htmlElement') : (item.location ? translate('dock.visualRegion') : translate('dock.selectedText')),
+                      item.source ? h('span', { className: 'dsh-side-dock-source' }, item.source) : null),
+                    h('div', { className: 'dsh-side-dock-item-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-side-icon-btn',
+                        disabled,
+                        title: translate('annotations.edit'),
+                        'aria-label': translate('annotations.edit'),
+                        onClick: () => {
+                          setPinned(true);
+                          setEditingKey(item.key);
+                          setEditText(item.comment || '');
+                        },
+                      },
+                      h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                        h('path', { d: 'M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4 2.5 13.5l1.1-3.1 7.8-7.8Z' }))),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-side-icon-btn dsh-side-icon-btn--danger',
+                        disabled,
+                        title: translate('annotations.delete'),
+                        'aria-label': translate('annotations.delete'),
+                        onClick: () => { onRemoveOne?.(item.key); },
+                      },
+                      h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                        h('path', { d: 'M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2' }))))),
+                  item.location ? h('div', { className: 'dsh-side-sent-location' }, item.location) : null,
+                  h('div', { className: 'dsh-side-dock-selected', style: { cursor: 'default' } }, item.selectedText),
+                  (isEditing || item.comment)
+                    ? h('div', { className: 'dsh-side-dock-label', style: { marginTop: '6px' } }, translate('dock.userComment'))
+                    : null,
+                  isEditing
+                    ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } },
+                      h('textarea', {
+                        className: 'dsh-side-textarea',
+                        value: editText,
+                        autoFocus: true,
+                        onChange: (e) => setEditText(e.target.value),
+                        onKeyDown: (e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            onUpdateComment?.(item.key, editText.trim());
+                            setEditingKey(null);
+                          } else if (e.key === 'Escape') {
+                            setEditingKey(null);
+                          }
+                        },
+                      }),
+                      h('div', { className: 'dsh-side-note-actions' },
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-side-btn dsh-side-btn--primary',
+                          onClick: () => {
+                            onUpdateComment?.(item.key, editText.trim());
+                            setEditingKey(null);
+                          },
+                        }, translate('annotations.save')),
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-side-btn',
+                          onClick: () => setEditingKey(null),
+                        }, translate('annotations.cancel'))))
+                    : (item.comment ? h('div', { className: 'dsh-side-dock-comment' }, item.comment) : null)));
+            })))
+          : null;
+
+        const portaledCard = card && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined'
+          ? ReactDOM.createPortal(card, document.body)
+          : card;
+
+        return h('div', { className: 'dsh-side-edit-notes-row', 'data-dsh-side-ui': 'edit-notes-capsule' },
+          h('div', {
+            ref: chipRef,
+            className: 'dsh-side-dock-chip dsh-side-edit-notes-chip',
+            role: 'button',
+            tabIndex: 0,
+            'aria-expanded': String(open),
+            onMouseEnter: () => {
+              cancelClose();
+              measure();
+              setOpen(true);
+            },
+            onMouseLeave: scheduleClose,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => {
+              measure();
+              setPinned((prev) => {
+                const next = !prev;
+                setOpen(next);
+                return next;
+              });
+            },
+          },
+          h('svg', {
+            viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, 'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 3.5h10a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H6.5L3 14V4.5a1 1 0 0 1 1-1Z' }),
+          h('line', { x1: 5.5, y1: 6.5, x2: 10.5, y2: 6.5 }),
+          h('line', { x1: 5.5, y1: 9, x2: 8.8, y2: 9 })),
+          h('span', { className: 'dsh-side-dock-chip-text' }, `${count} ${suffix}`),
+          h('button', {
+            type: 'button',
+            className: 'dsh-side-dock-chip-close',
+            title: translate('dock.clearAll'),
+            'aria-label': translate('dock.clearAll'),
+            disabled,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: (e) => {
+              e.stopPropagation();
+              setOpen(false);
+              setPinned(false);
+              onRemoveAll?.();
+            },
+          }, '×')),
+          portaledCard);
+      }
+
       function SkillEditorTextarea({
-        sessionId, draft, keptImages, attachments, loadImage, onRemoveImage, onRemoveAttachment, onAddFiles,
+        sessionId, draft, keptImages, attachments, editNotes, loadImage,
+        onRemoveImage, onRemoveAttachment, onAddFiles, onRemoveAllNotes, onRemoveNote, onUpdateNoteComment,
         onChange, onCancel, onSave, disabled, canSave, error,
         diskChanges, notifyLlm, onToggleNotify,
       }) {
@@ -11099,6 +11418,15 @@ window.__ModuleLoader__.load({
         dragActive
           ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' }, translate('edit.dropHint'))
           : null,
+        editNotes && Array.isArray(editNotes.items) && editNotes.items.length > 0
+          ? h(EditableNotesCapsule, {
+            notes: editNotes,
+            disabled,
+            onRemoveAll: onRemoveAllNotes,
+            onRemoveOne: onRemoveNote,
+            onUpdateComment: onUpdateNoteComment,
+          })
+          : null,
         attachmentList.length > 0
           ? h('div', {
             className: 'dsh-side-edit-images',
@@ -11221,7 +11549,7 @@ window.__ModuleLoader__.load({
 
         const [editing, setEditing] = React.useState(false);
         const [draft, setDraft] = React.useState('');
-        const [preservedPrefix, setPreservedPrefix] = React.useState('');
+        const [editNotes, setEditNotes] = React.useState(null);
         const [editAttachments, setEditAttachments] = React.useState([]);
         const [busy, setBusy] = React.useState(false);
         const [error, setError] = React.useState('');
@@ -11302,14 +11630,9 @@ window.__ModuleLoader__.load({
           }
           revokeAllObjectUrls();
           const raw = parts.text || '';
-          const matched = matchAttachedAnnotationsBlock(raw, 0);
-          if (matched && matched.data?.hasTrailingText) {
-            setPreservedPrefix(raw.slice(0, matched.end));
-            setDraft(raw.slice(matched.end));
-          } else {
-            setPreservedPrefix('');
-            setDraft(raw);
-          }
+          const extracted = extractEditableNotesBlock(raw);
+          setEditNotes(extracted.notes);
+          setDraft(extracted.bodyText);
           setEditAttachments(initialAttachments);
           setError('');
           setDiskChanges(null);
@@ -11321,9 +11644,35 @@ window.__ModuleLoader__.load({
           restoreEditFocus.current = true;
           revokeAllObjectUrls();
           setEditing(false);
+          setEditNotes(null);
           setEditAttachments([]);
           setDiskChanges(null);
           setError('');
+        };
+
+        const handleRemoveAllNotes = () => {
+          setEditNotes(null);
+          if (error) setError('');
+        };
+
+        const handleRemoveNote = (noteKey) => {
+          setEditNotes((prev) => {
+            if (!prev || !Array.isArray(prev.items)) return null;
+            const nextItems = prev.items.filter((item) => item.key !== noteKey);
+            if (nextItems.length === 0) return null;
+            return { ...prev, items: nextItems, count: nextItems.length, dirty: true };
+          });
+          if (error) setError('');
+        };
+
+        const handleUpdateNoteComment = (noteKey, nextComment) => {
+          setEditNotes((prev) => {
+            if (!prev || !Array.isArray(prev.items)) return prev;
+            const nextItems = prev.items.map((item) => (
+              item.key === noteKey ? { ...item, comment: nextComment } : item
+            ));
+            return { ...prev, items: nextItems, dirty: true };
+          });
         };
 
         const handleRemoveAttachment = (itemKey) => {
@@ -11381,8 +11730,7 @@ window.__ModuleLoader__.load({
 
         const handleSaveAndSend = async () => {
           if (busy) return;
-          const trimmedDraft = draft.trim();
-          const combined = preservedPrefix ? `${preservedPrefix}${trimmedDraft}` : trimmedDraft;
+          const combined = combineEditableNotesAndDraft(editNotes, draft);
           if (!combined.trim() && editAttachments.length === 0) return;
           if (running) {
             setError(translate('edit.busyError'));
@@ -11420,6 +11768,7 @@ window.__ModuleLoader__.load({
             });
             revokeAllObjectUrls();
             setEditing(false);
+            setEditNotes(null);
             setEditAttachments([]);
             setDiskChanges(null);
           } catch (err) {
@@ -11447,6 +11796,7 @@ window.__ModuleLoader__.load({
 
         if (editing) {
           const keptImageItems = editAttachments.filter((item) => item.kind === 'image' && item.source === 'existing');
+          const hasNotes = Boolean(editNotes && Array.isArray(editNotes.items) && editNotes.items.length > 0);
           return h('div', { className: 'dsh-side-user-row', 'data-dsh-side-ui': 'user-message-editor' },
             h(SkillEditorTextarea, {
               key: sessionId,
@@ -11454,16 +11804,20 @@ window.__ModuleLoader__.load({
               draft,
               keptImages: keptImageItems,
               attachments: editAttachments,
+              editNotes,
               loadImage,
               error,
               disabled: busy,
-              canSave: Boolean(draft.trim() || preservedPrefix || editAttachments.length > 0),
+              canSave: Boolean(draft.trim() || hasNotes || editAttachments.length > 0),
               diskChanges,
               notifyLlm,
               onToggleNotify: setNotifyLlm,
               onRemoveImage: handleRemoveAttachment,
               onRemoveAttachment: handleRemoveAttachment,
               onAddFiles: handleAddFiles,
+              onRemoveAllNotes: handleRemoveAllNotes,
+              onRemoveNote: handleRemoveNote,
+              onUpdateNoteComment: handleUpdateNoteComment,
               onChange: (text) => {
                 setDraft(text);
                 if (error) setError('');

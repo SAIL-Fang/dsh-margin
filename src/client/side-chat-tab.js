@@ -133,15 +133,23 @@ export function createSideChatComponents(React, { ctx, controller, translate }) 
       && !historyState.running
       && historyState.pendingCount === 0;
 
-    const scopedCss = hideInherited && sideSessionId
-      ? historyState.inheritedTurns
-        .map((t) => `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`)
-        .concat([
-          `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
-          `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
-        ])
-        .join('\n')
-      : '';
+    const hiddenRewoundTurns = sideSessionId ? controller.getHiddenTurns(sideSessionId) : [];
+    const cssLines = [];
+    if (hideInherited && sideSessionId) {
+      for (const t of historyState.inheritedTurns) {
+        cssLines.push(`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`);
+      }
+      cssLines.push(
+        `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-history] { display: none !important; }`,
+        `[data-dsh-side-session-id="${sideSessionId}"] [data-chat-flow-kind="inherited-history"] { display: none !important; }`,
+      );
+    }
+    if (sideSessionId && hiddenRewoundTurns.length > 0) {
+      for (const t of hiddenRewoundTurns) {
+        cssLines.push(`[data-dsh-side-session-id="${sideSessionId}"] [data-chat-turn="${t}"] { display: none !important; }`);
+      }
+    }
+    const scopedCss = cssLines.join('\n');
 
     return h(React.Fragment, null,
       scopedCss ? h('style', { 'data-dsh-side-inherited': sideSessionId }, scopedCss) : null,

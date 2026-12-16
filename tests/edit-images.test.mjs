@@ -11,6 +11,12 @@ import {
 import { readSessionFileAttachment } from '../src/host/rewind.js';
 import { createHttpApiHandler } from '../src/host/http-api.js';
 import { SideStore } from '../src/host/side-store.js';
+import {
+  combineEditableNotesAndDraft,
+  extractEditableNotesBlock,
+  formatAttachedAnnotationsForSend,
+  matchAttachedAnnotationsBlock,
+} from '../src/shared/review-formatter.js';
 
 const IMG_A = {
   attachmentId: 'att-aaa',
@@ -566,4 +572,126 @@ test('Host readSessionFileAttachment & HTTP GET attachment.readFile enforce sess
   assert.equal(res.headers.get('x-dsh-side-file-name'), encodeURIComponent('spec.pdf'));
   const bytes = new Uint8Array(await res.arrayBuffer());
   assert.deepEqual([...bytes], [0x25, 0x50, 0x44, 0x46]);
+});
+
+test('EditableUserMessageNodeView displays and edits attached annotation capsule for both text+notes and notes-only messages', async () => {
+  const formattedWithText = formatAttachedAnnotationsForSend([
+    { selectedText: '第一段原文', comment: '帮我改这里', tag: 'comment', anchor: { label: '助手回复' } },
+    { selectedText: '第二段原文', comment: '再解释一下', tag: 'question', anchor: { label: '助手回复' } },
+  ], '顺便一起看一下', { locale: 'zh' });
+
+  const extracted = extractEditableNotesBlock(formattedWithText);
+  assert.equal(extracted.notes.items.length, 2);
+  assert.equal(extracted.bodyText, '顺便一起看一下');
+
+  // Notes-only message must also extract cleanly with empty bodyText instead of dumping raw HTML comments.
+  const formattedOnly = formatAttachedAnnotationsForSend([
+    { selectedText: '单条引用', comment: '只发注释', tag: 'comment', anchor: { label: '助手回复' } },
+  ], '', { locale: 'zh' });
+  const extractedOnly = extractEditableNotesBlock(formattedOnly);
+  assert.equal(extractedOnly.notes.items.length, 1);
+  assert.equal(extractedOnly.bodyText, '');
+  const combinedWithNewText = combineEditableNotesAndDraft(extractedOnly.notes, '追加一句说明');
+  const reparsed = matchAttachedAnnotationsBlock(combinedWithNewText, 0);
+  assert.equal(reparsed.data.count, 1);
+  assert.equal(reparsed.data.hasTrailingText, true);
+  assert.equal(combinedWithNewText.slice(reparsed.end), '追加一句说明');
+
+  // Drive EditableUserMessageNodeView to verify capsule props, single-note deletion, comment edit, and resend.
+  function createReactHarness() {
+    const states = [];
+    const refs = [];
+    let cursor = 0;
+    let refCursor = 0;
+    const React = {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      Fragment: Symbol('Fragment'),
+      memo: (fn) => fn,
+      useId: () => 'test-notes-id',
+      useState(init) {
+        const idx = cursor++;
+        if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+        const setter = (next) => {
+          states[idx] = typeof next === 'function' ? next(states[idx]) : next;
+        };
+        return [states[idx], setter];
+      },
+      useRef(init) {
+        const idx = refCursor++;
+        if (!(idx in refs)) refs[idx] = { current: init };
+        return refs[idx];
+      },
+      useMemo: (fn) => fn(),
+      useCallback: (fn) => fn,
+      useEffect: () => {},
+      useLayoutEffect: () => {},
+    };
+    const render = (Component, props) => {
+      cursor = 0;
+      refCursor = 0;
+      return Component(props);
+    };
+    return { React, render };
+  }
+  function findAll(tree, predicate, out = []) {
+    if (!tree || typeof tree !== 'object') return out;
+    if (Array.isArray(tree)) {
+      for (const item of tree) findAll(item, predicate, out);
+      return out;
+    }
+    if (predicate(tree)) out.push(tree);
+    if (tree.children) findAll(tree.children, predicate, out);
+    return out;
+  }
+
+  const { React, render } = createReactHarness();
+  const calls = [];
+  const controller = {
+    getHiddenTurns: () => [],
+    async rewindAndResend(sessionId, payload) {
+      calls.push({ sessionId, payload });
+      return { hiddenTurns: [1] };
+    },
+  };
+  const View = createEditableUserMessageNodeView(React, {
+    ctx: {},
+    controller,
+    translate: (key) => key,
+  });
+  const props = {
+    sessionId: 'sess-notes-edit',
+    node: {
+      location: { turn: 1 },
+      data: { seq: 4, content: [{ type: 'text', text: formattedWithText }] },
+    },
+    renderFactorySlot: () => null,
+    loadImage: Object.assign(async () => 'blob:mock', { peek: () => null }),
+    useSession: (sel) => sel({ running: false, removed: false, subagent: null }),
+    useChat: (sel) => sel({ timeline: { turnOrder: [1] } }),
+  };
+
+  let tree = render(View, props);
+  const editBtn = findAll(tree, (n) => n.type === 'button' && n.props['aria-label'] === 'edit.button')[0];
+  editBtn.props.onClick();
+
+  tree = render(View, props);
+  let editor = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SkillEditorTextarea')[0];
+  assert.equal(editor.props.draft, '顺便一起看一下');
+  assert.equal(editor.props.editNotes.items.length, 2);
+
+  // Delete first note and update second note comment.
+  editor.props.onRemoveNote(editor.props.editNotes.items[0].key);
+  tree = render(View, props);
+  editor = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SkillEditorTextarea')[0];
+  assert.equal(editor.props.editNotes.items.length, 1);
+  editor.props.onUpdateNoteComment(editor.props.editNotes.items[0].key, '改成新评论');
+  tree = render(View, props);
+  editor = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SkillEditorTextarea')[0];
+
+  await editor.props.onSave();
+  assert.equal(calls.length, 1);
+  const sentMatch = matchAttachedAnnotationsBlock(calls[0].payload.newText, 0);
+  assert.equal(sentMatch.data.count, 1);
+  assert.equal(sentMatch.data.items[0].comment, '改成新评论');
+  assert.equal(calls[0].payload.newText.slice(sentMatch.end), '顺便一起看一下');
 });

@@ -1293,6 +1293,20 @@ export const DSH_SIDE_STYLES = `
   gap: 8px;
 }
 
+.dsh-side-edit-notes-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dsh-side-edit-notes-chip {
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+
 .dsh-side-edit-img-item {
   position: relative;
   width: 64px;

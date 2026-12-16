@@ -11,6 +11,7 @@ import {
   registerSideChatSystemPrompt,
   sanitizeSideChatSession,
 } from '../src/host/sidechat-policy.js';
+import { purgeEphemeralSideChatsOnBoot } from '../index.js';
 import { SideClientController } from '../src/client/api-client.js';
 import { extractFinalizedSideReplyText } from '../src/client/side-chat-tab.js';
 import { isSelectionRangeExcluded, normalizeSelectionRange } from '../src/client/selection-overlay.js';
@@ -309,4 +310,35 @@ test('triple-click line selection ending at offset 0 of a following <button> is 
   const inlineCodeText = { nodeType: 3, parentElement: inlineCodeBtn };
   const inlineCodeRange = makeRange(inlineCodeText, 0, inlineCodeText, 9, '');
   assert.equal(isSelectionRangeExcluded(inlineCodeRange), false);
+});
+
+test('purgeEphemeralSideChatsOnBoot skips side chats that have a live agent and only purges stale ones', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-side-boot-purge-'));
+  try {
+    const store = new SideStore({ storagePath: path.join(dir, 'store.json') });
+    await store.linkSideChat({ sideSessionId: 'side-live', parentSessionId: 'main-1', forkAtSeq: 10 });
+    await store.linkSideChat({ sideSessionId: 'side-stale', parentSessionId: 'main-1', forkAtSeq: 10 });
+    await store.recordHiddenTurns('side-live', [16]);
+
+    const archived = [];
+    const fakeCtx = {
+      get(key) {
+        if (key === 'agents') return { get: (id) => (id === 'side-live' ? { id: 'side-live' } : undefined) };
+        if (key === 'workspaceRegistry') {
+          return { archiveSession: async (id) => { archived.push(id); } };
+        }
+        return undefined;
+      },
+    };
+
+    const purged = await purgeEphemeralSideChatsOnBoot(fakeCtx, store);
+    assert.deepEqual(purged, ['side-stale']);
+    assert.deepEqual(archived, ['side-stale']);
+    assert.equal(store.isKnownSideChatSync('side-live'), true);
+    assert.equal(store.isKnownSideChatSync('side-stale'), false);
+    const bundle = await store.getSessionBundle('side-live');
+    assert.deepEqual(bundle.hiddenTurns, [16]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

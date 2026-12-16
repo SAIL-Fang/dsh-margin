@@ -335,3 +335,74 @@ export function matchAttachedAnnotationsBlock(text, from = 0) {
 
   return undefined;
 }
+
+export function rebuildAttachedAnnotationsBlock(items, locale = 'zh') {
+  const list = Array.isArray(items) ? items.filter(Boolean) : [];
+  if (list.length === 0) return '';
+  const lang = String(locale || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  const heading = lang === 'zh'
+    ? `[附带 ${list.length} 条注释]`
+    : `[Attached ${list.length} annotation${list.length === 1 ? '' : 's'}]`;
+
+  const blocks = list.map((item, idx) => {
+    const headerSuffix = item.source ? ` (${item.source})` : '';
+    const quote = formatBlockquote(item.selectedText || '');
+    const comment = String(item.comment || '').trim();
+    const lines = [`${idx + 1}.${headerSuffix}`];
+    if (lang === 'zh') {
+      if (item.location) lines.push(`文件位置：${item.location}`);
+      if (item.selector) lines.push(`DOM 选择器：${item.selector}`);
+      if (quote) lines.push(`所选文本：\n${quote}`);
+      if (item.context) lines.push(`周边上下文：${item.context}`);
+      if (comment) lines.push(`用户评论：${comment}`);
+      return lines.join('\n');
+    }
+    if (item.location) lines.push(`File location: ${item.location}`);
+    if (item.selector) lines.push(`DOM selector: ${item.selector}`);
+    if (quote) lines.push(`Selected text:\n${quote}`);
+    if (item.context) lines.push(`Surrounding context: ${item.context}`);
+    if (comment) lines.push(`User comment: ${comment}`);
+    return lines.join('\n');
+  });
+
+  return `${NOTES_BLOCK_START}\n${heading}\n\n${blocks.join('\n\n')}\n${NOTES_BLOCK_END}`;
+}
+
+export function extractEditableNotesBlock(rawText) {
+  const text = typeof rawText === 'string' ? rawText : '';
+  const matched = matchAttachedAnnotationsBlock(text, 0);
+  if (!matched || !matched.data || matched.data.count <= 0) {
+    return { notes: null, bodyText: text };
+  }
+  const rawSlice = text.slice(matched.start, matched.end).replace(/\n+$/, '');
+  const isZh = /\[附带\s+\d+\s*条/.test(rawSlice);
+  const items = Array.isArray(matched.data.items)
+    ? matched.data.items.map((item, idx) => ({
+      ...item,
+      key: `note-${idx}-${item.index || idx + 1}`,
+    }))
+    : [];
+  return {
+    notes: {
+      count: items.length > 0 ? items.length : matched.data.count,
+      items,
+      rawBlock: rawSlice,
+      dirty: false,
+      locale: isZh ? 'zh' : 'en',
+    },
+    bodyText: matched.data.hasTrailingText ? text.slice(matched.end) : '',
+  };
+}
+
+export function combineEditableNotesAndDraft(notesState, draftText) {
+  const trimmedDraft = String(draftText || '').trim();
+  if (!notesState || !Array.isArray(notesState.items) || notesState.items.length === 0) {
+    return trimmedDraft;
+  }
+  const block = notesState.dirty
+    ? rebuildAttachedAnnotationsBlock(notesState.items, notesState.locale)
+    : String(notesState.rawBlock || '').trim();
+  if (!block) return trimmedDraft;
+  if (!trimmedDraft) return block;
+  return `${block}\n\n${trimmedDraft}`;
+}

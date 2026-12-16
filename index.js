@@ -19,6 +19,22 @@ import {
 
 export const name = 'dsh-margin';
 
+const BOOT_PURGE_SENTINEL = Symbol.for('dsh-margin.ephemeralBootPurged');
+const COLD_BOOT_UPTIME_LIMIT_SEC = 60;
+
+function isLiveAgentSession(ctx, sessionId) {
+  if (!ctx || !sessionId) return false;
+  try {
+    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : ctx.agents;
+    if (agents && typeof agents.get === 'function' && agents.get(sessionId)) {
+      return true;
+    }
+  } catch {
+    // Ignore lookup errors.
+  }
+  return false;
+}
+
 async function archiveSessionBestEffort(ctx, sessionId) {
   if (!sessionId) return false;
   try {
@@ -43,11 +59,23 @@ export async function purgeEphemeralSideChatsOnBoot(ctx, store) {
   const purged = [];
   for (const rec of records) {
     if (!rec?.sideSessionId) continue;
+    // Never archive or discard a side chat that has a live active agent in this process.
+    if (isLiveAgentSession(ctx, rec.sideSessionId)) continue;
     await archiveSessionBestEffort(ctx, rec.sideSessionId);
     await store.removeSideChat(rec.sideSessionId);
     purged.push(rec.sideSessionId);
   }
   return purged;
+}
+
+function scheduleColdBootPurge(ctx, store) {
+  if (globalThis[BOOT_PURGE_SENTINEL]) return;
+  globalThis[BOOT_PURGE_SENTINEL] = true;
+  // Only run boot-time cleanup during Host cold boot, never on mid-session plugin install or HMR reload.
+  if (typeof process !== 'undefined' && typeof process.uptime === 'function' && process.uptime() > COLD_BOOT_UPTIME_LIMIT_SEC) {
+    return;
+  }
+  void purgeEphemeralSideChatsOnBoot(ctx, store).catch(() => {});
 }
 
 export function apply(ctx, config = {}) {
@@ -135,7 +163,7 @@ export function apply(ctx, config = {}) {
     });
     ctx.inject(['workspaceRegistry'], (scope) => {
       // Ephemeral scratchpad policy: archive & discard leftover side chats from prior runs on boot.
-      void purgeEphemeralSideChatsOnBoot(scope, store).catch(() => {});
+      scheduleColdBootPurge(scope, store);
     });
   } else {
     if (ctx.connection) {
@@ -149,7 +177,7 @@ export function apply(ctx, config = {}) {
       ctx.effect?.(() => registerPromptSuggestionsSystemPrompt(ctx, store), 'dsh-side: prompt suggestions policy');
     }
     if (ctx.workspaceRegistry) {
-      void purgeEphemeralSideChatsOnBoot(ctx, store).catch(() => {});
+      scheduleColdBootPurge(ctx, store);
     }
   }
 

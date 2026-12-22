@@ -19,7 +19,12 @@ import {
 import { REWIND_MARKER_TEXT, stripRewindMarkersFromLlmOptions } from '../src/host/rewind.js';
 import { SideStore } from '../src/host/side-store.js';
 import { createHttpApiHandler } from '../src/host/http-api.js';
-import { createPromptSuggestionsComponents } from '../src/client/prompt-suggestions.js';
+import { SideClientController } from '../src/client/api-client.js';
+import {
+  createPromptSuggestionsComponents,
+  extractLatestAssistantState,
+  isSameLatestAssistantState,
+} from '../src/client/prompt-suggestions.js';
 
 test('extractTrailingOptions parses standalone, fullwidth, bold, and glued markers while ignoring code and mid-text prose', () => {
   const std = extractTrailingOptions('已完成修改。\n\n[OPTIONS: 改回 still_true，并补上任务提示 | 只把那条改回 still_true | 先不改]');
@@ -369,4 +374,183 @@ test('PromptSuggestionsBar supports single-click instant send, Shift+Click multi
   assert.equal(sw.props['aria-checked'], 'true');
   await sw.props.onClick();
   assert.equal(enabled, false);
+});
+
+test('extractLatestAssistantState survives session-switch reload, trailing metadata/system nodes, and still blocks stale turns', () => {
+  // Empty chat snapshot while session is reloading after switching back must NOT block stored suggestions.
+  const empty = extractLatestAssistantState({ order: [], nodes: new Map() });
+  assert.equal(empty.endedWithAssistant, false);
+  assert.equal(empty.blockedByChat, false);
+
+  // Trailing non-blocking nodes (turn-tail, system-prompt update, inherited-history, command, compaction, context)
+  // must not mask the settled assistant reply underneath.
+  const withTrailingMeta = extractLatestAssistantState({
+    order: ['u1', 'a1', 't1', 'sp1', 'cmd1', 'ih1'],
+    nodes: new Map([
+      ['u1', { kind: 'user', visibility: 'visible', anchorSeq: 1, data: {} }],
+      ['a1', { kind: 'assistant-step', visibility: 'visible', anchorSeq: 2, data: { status: 'settled', turn: 1, step: 1, blocks: [{ kind: 'text', text: '搞定了' }] } }],
+      ['t1', { kind: 'turn-tail', visibility: 'visible', anchorSeq: 3, data: {} }],
+      ['sp1', { kind: 'system-prompt', visibility: 'visible', anchorSeq: 4, data: { message: { changes: [] } } }],
+      ['cmd1', { kind: 'command', visibility: 'visible', anchorSeq: 5, data: { name: 'side' } }],
+      ['ih1', { kind: 'inherited-history', visibility: 'visible', anchorSeq: 6, data: {} }],
+    ]),
+  });
+  assert.equal(withTrailingMeta.endedWithAssistant, true);
+  assert.equal(withTrailingMeta.blockedByChat, false);
+  assert.equal(withTrailingMeta.text, '搞定了');
+  assert.equal(isSameLatestAssistantState(withTrailingMeta, { ...withTrailingMeta }), true);
+
+  // Newer user message, tool-call, error, max-tokens, or interrupted assistant-step MUST block stale suggestions.
+  for (const kind of ['user', 'steering', 'tool-call', 'turn-error', 'turn-max-tokens']) {
+    const res = extractLatestAssistantState({
+      order: ['a1', 'tail'],
+      nodes: new Map([
+        ['a1', { kind: 'assistant-step', visibility: 'visible', anchorSeq: 2, data: { status: 'settled', turn: 1, step: 1, blocks: [{ kind: 'text', text: 'old' }] } }],
+        ['tail', { kind, visibility: 'visible', anchorSeq: 5, data: {} }],
+      ]),
+    });
+    assert.equal(res.blockedByChat, true, `kind=${kind} must block stale suggestions`);
+  }
+  const interrupted = extractLatestAssistantState({
+    order: ['a1'],
+    nodes: new Map([
+      ['a1', { kind: 'assistant-step', visibility: 'visible', anchorSeq: 2, data: { status: 'interrupted', turn: 2, step: 1, blocks: [] } }],
+    ]),
+  });
+  assert.equal(interrupted.blockedByChat, true);
+});
+
+test('PromptSuggestionsBar keeps suggestions visible across session switch-back, undefined subagent, and queued refresh', async () => {
+  const states = [];
+  const refs = [];
+  let cursor = 0;
+  let refCursor = 0;
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    memo: (fn) => fn,
+    useState(init) {
+      const idx = cursor++;
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+      return [states[idx], (next) => { states[idx] = typeof next === 'function' ? next(states[idx]) : next; }];
+    },
+    useRef(init) {
+      const idx = refCursor++;
+      if (!(idx in refs)) refs[idx] = { current: init };
+      return refs[idx];
+    },
+    useMemo: (fn) => fn(),
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+  };
+  const render = (Component, props) => {
+    cursor = 0;
+    refCursor = 0;
+    return Component(props);
+  };
+  const findAll = (tree, pred, out = []) => {
+    if (!tree || typeof tree !== 'object') return out;
+    if (Array.isArray(tree)) {
+      for (const x of tree) findAll(x, pred, out);
+      return out;
+    }
+    if (pred(tree)) out.push(tree);
+    if (tree.children) findAll(tree.children, pred, out);
+    return out;
+  };
+
+  const controller = {
+    subscribe: () => () => {},
+    refresh: async () => {},
+    getPromptSuggestionsEnabled: () => true,
+    getPromptSuggestions: (sid) => (sid === 'sess-a'
+      ? { options: ['选项A1', '选项A2'], sourceKey: 'llm-a', updatedAt: 1 }
+      : null),
+  };
+  const { PromptSuggestionsBar } = createPromptSuggestionsComponents(React, null, {
+    ctx: {},
+    controller,
+    translate: (k) => k,
+  });
+
+  let seenSelector = null;
+  let seenEq = null;
+  const emptySnapshot = { order: [], nodes: new Map() };
+
+  // Session snapshot with undefined subagent + empty chat snapshot during switch-back reload:
+  // suggestions must stay visible and useChat must receive stable selector + comparator.
+  const tree = render(PromptSuggestionsBar, {
+    sessionId: 'sess-a',
+    useSession: (sel) => sel({ running: false, removed: false, openState: 'loading' }),
+    useInput: (sel) => sel({ draft: '' }),
+    useChat: (sel, eq) => {
+      seenSelector = sel;
+      seenEq = eq;
+      return sel(emptySnapshot);
+    },
+    inputActions: {},
+  });
+  assert.equal(seenSelector, extractLatestAssistantState);
+  assert.equal(seenEq, isSameLatestAssistantState);
+  const chips = findAll(tree, (n) => typeof n.type === 'function' && n.type.name === 'SuggestionChip');
+  assert.equal(chips.length, 2, 'stored suggestions must remain visible while chat snapshot reloads on session switch-back');
+
+  // When chat snapshot explicitly shows a newer user message, suggestions hide.
+  const blockedTree = render(PromptSuggestionsBar, {
+    sessionId: 'sess-a',
+    useSession: (sel) => sel({ running: false, removed: false, subagent: null, openState: 'open' }),
+    useInput: (sel) => sel({ draft: '' }),
+    useChat: (sel) => sel({
+      order: ['u-new'],
+      nodes: new Map([['u-new', { kind: 'user', visibility: 'visible', anchorSeq: 99, data: {} }]]),
+    }),
+    inputActions: {},
+  });
+  assert.equal(blockedTree, null);
+
+  // Queued refresh coalescing: a forced refresh arriving during an in-flight fetch runs once after completion.
+  const prevFetch = globalThis.fetch;
+  let callCount = 0;
+  let releaseFirst = null;
+  globalThis.fetch = () => {
+    callCount += 1;
+    if (callCount === 1) {
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve({
+          ok: true,
+          json: async () => ({
+            ok: true,
+            data: { sessionId: 'sess-q', annotations: [], parentAnnotations: [], sideChats: [], forkInfo: null, hiddenTurns: [], promptSuggestions: null },
+          }),
+        });
+      });
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        data: {
+          sessionId: 'sess-q',
+          annotations: [],
+          parentAnnotations: [],
+          sideChats: [],
+          forkInfo: null,
+          hiddenTurns: [],
+          promptSuggestions: { options: ['补拉到的建议'], sourceKey: 'llm-q2', updatedAt: 2 },
+        },
+      }),
+    });
+  };
+  try {
+    const ctrl = new SideClientController({});
+    const p1 = ctrl.refresh('sess-q');
+    await ctrl.refresh('sess-q', { force: true });
+    releaseFirst();
+    await p1;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(callCount, 2, 'forced refresh during in-flight load must trigger a follow-up fetch');
+    assert.deepEqual(ctrl.getPromptSuggestions('sess-q')?.options, ['补拉到的建议']);
+    ctrl.dispose();
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

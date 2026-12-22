@@ -56,7 +56,10 @@ const html = `<!DOCTYPE html>
     </div>
     <div id="composer-seat" data-composer-seat="">
       <div id="suggestions-host"></div>
-      <div id="composer-box" contenteditable="true"></div>
+      <div id="notes-dock-host"></div>
+      <div data-composer-card="true">
+        <div id="composer-box" contenteditable="true"></div>
+      </div>
     </div>
   </main>
 </div>
@@ -308,7 +311,9 @@ const html = `<!DOCTYPE html>
   window.__SmokeReact = React;
   window.__SmokeReactDOM = { createPortal };
   window.__SmokeMount = function mount(key, container, renderFn) {
-    roots.push({ key, container, renderFn });
+    const idx = roots.findIndex((r) => r.key === key);
+    if (idx >= 0) roots[idx] = { key, container, renderFn };
+    else roots.push({ key, container, renderFn });
     rerenderAll();
   };
   window.__SmokeRerender = rerenderAll;
@@ -338,14 +343,29 @@ window.__ModuleLoader__ = {
 
     // Stub fetch for /api/dsh-side bundles so Suggestions & Edit run cleanly offline.
     const origFetch = window.fetch;
+    let smokeAnnotations = [];
     window.fetch = async (url, init) => {
       const s = String(url);
       if (s.includes('/api/dsh-side')) {
+        let body = null;
+        try { body = init?.body ? JSON.parse(String(init.body)) : null; } catch {}
+        if (body && body.action === 'annotation.update') {
+          let updated = null;
+          smokeAnnotations = smokeAnnotations.map((a) => {
+            if (a.id !== body.id) return a;
+            updated = { ...a, status: body.status || a.status };
+            return updated;
+          });
+          return new Response(JSON.stringify({ ok: true, data: updated || { id: body.id, status: body.status } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
         return new Response(JSON.stringify({
           ok: true,
           data: {
             sessionId: 'sess-smoke',
-            annotations: [],
+            annotations: smokeAnnotations,
             parentAnnotations: [],
             sideChats: [],
             forkInfo: null,
@@ -391,11 +411,20 @@ window.__ModuleLoader__ = {
       uiConversation: { userText: { register: () => () => {} } },
       resources: { register: () => () => {} },
       sidebarRightTabs: { register: () => () => {} },
-      conversation: {
-        sendSession: async () => ({ kind: 'success' }),
-      },
+      conversation: (() => {
+        const calls = [];
+        return {
+          __calls: calls,
+          sendSession: async (session, text, attachmentIds, mode, _signal, accept) => {
+            calls.push({ sid: session?.sessionId, text, attachmentIds: Array.isArray(attachmentIds) ? [...attachmentIds] : [], mode });
+            accept?.();
+            return { kind: 'success' };
+          },
+        };
+      })(),
       get: (key) => {
         if (key === 'remote.skills') return { list: async () => ({ ok: true, value: { skills: skillList } }) };
+        if (key === 'conversation') return fakeCtx.conversation;
         return undefined;
       },
       sessions: {
@@ -427,7 +456,8 @@ window.__ModuleLoader__ = {
 
     const userNodeEntry = (slotsByName.get('conversation.chat.node') || []).find((e) => e.meta.key === 'user');
     const sugEntry = (slotsByName.get('conversation.input.dock') || []).find((e) => e.meta.id === 'dsh-margin-prompt-suggestions');
-    assertCheck('registered user node and prompt-suggestions slots', Boolean(userNodeEntry && sugEntry));
+    const dockEntry = (slotsByName.get('conversation.input.dock') || []).find((e) => e.meta.id === 'dsh-side-composer-notes');
+    assertCheck('registered user node, prompt-suggestions, and composer-notes slots', Boolean(userNodeEntry && sugEntry && dockEntry));
 
     // ---- Test 1: Inline Edit shows [💬 2 条注释 ×] capsule & /skill flips UPWARD above composer ----
     const annotatedMsg = [
@@ -567,6 +597,112 @@ window.__ModuleLoader__ = {
       'Shift+Click darkens chip, enables split ↑ send button, and writes option into composer',
       pickedChips.length === 1 && sendArrows.length === 3 && composerDraft === '改回 still_true，并补上任务提示',
       \`picked=\${pickedChips.length} arrows=\${sendArrows.length} draft="\${composerDraft}"\`,
+    );
+
+    // ---- Test 4: Pasted image + pending annotation + Enter sends BOTH together ----
+    smokeAnnotations = [{
+      id: 'smoke-note-1',
+      sessionId: 'sess-smoke',
+      status: 'open',
+      selectedText: '被批注的一段文本',
+      comment: '照着图片改',
+      tag: 'comment',
+      anchor: {},
+    }];
+    let dockInputState = { draft: '', attachmentIds: ['pasted-img-smoke'], phase: 'plain' };
+    const ComposerNotesDock = dockEntry.comp;
+    window.__SmokeMount('notes-dock', document.getElementById('notes-dock-host'), () =>
+      window.__SmokeReact.createElement(ComposerNotesDock, {
+        sessionId: 'sess-smoke',
+        useInput: (sel) => sel(dockInputState),
+        inputActions: {
+          submit: () => {
+            void fakeCtx.conversation.sendSession(
+              { sessionId: 'sess-smoke' },
+              dockInputState.draft,
+              dockInputState.attachmentIds,
+              'queue',
+            );
+          },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const composerBox = document.getElementById('composer-box');
+    composerBox.textContent = '';
+    let nativeEnterReached = false;
+    const onNativeComposerKeyDown = (ev) => {
+      if (ev.key === 'Enter' && !ev.defaultPrevented && dockInputState.attachmentIds.length > 0) {
+        nativeEnterReached = true;
+        void fakeCtx.conversation.sendSession(
+          { sessionId: 'sess-smoke' },
+          dockInputState.draft,
+          dockInputState.attachmentIds,
+          'queue',
+        );
+      }
+    };
+    composerBox.addEventListener('keydown', onNativeComposerKeyDown);
+    const enterWithImgEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    composerBox.dispatchEvent(enterWithImgEv);
+    await new Promise((r) => setTimeout(r, 80));
+    composerBox.removeEventListener('keydown', onNativeComposerKeyDown);
+
+    const firstSent = fakeCtx.conversation.__calls[0];
+    assertCheck(
+      'Pasted image + pending annotation + Enter does not hijack native submit and sends BOTH image and annotation',
+      Boolean(
+        nativeEnterReached
+        && !enterWithImgEv.defaultPrevented
+        && firstSent
+        && firstSent.attachmentIds.length === 1
+        && firstSent.attachmentIds[0] === 'pasted-img-smoke'
+        && firstSent.text.includes('<!-- dsh-side-notes:start -->')
+        && firstSent.text.includes('照着图片改')
+      ),
+      firstSent ? \`nativeEnter=\${nativeEnterReached} atts=\${JSON.stringify(firstSent.attachmentIds)} hasNotes=\${firstSent.text.includes('dsh-side-notes')}\` : 'no sendSession call',
+    );
+
+    // Now clear image and add a fresh annotation: empty composer + Enter MUST still send annotation alone!
+    smokeAnnotations = [{
+      id: 'smoke-note-2',
+      sessionId: 'sess-smoke',
+      status: 'open',
+      selectedText: '纯注释',
+      comment: '空框回车发送',
+      tag: 'comment',
+      anchor: {},
+    }];
+    dockInputState = { draft: '', attachmentIds: [], phase: 'plain' };
+    // Switch sessionId briefly to trigger controller.refresh('sess-smoke') cleanly.
+    window.__SmokeMount('notes-dock', document.getElementById('notes-dock-host'), () =>
+      window.__SmokeReact.createElement(ComposerNotesDock, {
+        sessionId: 'sess-smoke-empty',
+        useInput: (sel) => sel(dockInputState),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    window.__SmokeMount('notes-dock', document.getElementById('notes-dock-host'), () =>
+      window.__SmokeReact.createElement(ComposerNotesDock, {
+        sessionId: 'sess-smoke',
+        useInput: (sel) => sel(dockInputState),
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+    const enterEmptyEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    composerBox.dispatchEvent(enterEmptyEv);
+    await new Promise((r) => setTimeout(r, 80));
+    const secondSent = fakeCtx.conversation.__calls[1];
+    assertCheck(
+      'Empty composer (no image, no text) + pending annotation + Enter still sends annotation directly',
+      Boolean(
+        enterEmptyEv.defaultPrevented
+        && secondSent
+        && secondSent.attachmentIds.length === 0
+        && secondSent.text.includes('空框回车发送')
+      ),
+      secondSent ? \`prevented=\${enterEmptyEv.defaultPrevented} atts=\${JSON.stringify(secondSent.attachmentIds)}\` : \`prevented=\${enterEmptyEv.defaultPrevented} no second send\`,
     );
 
     assertCheck('Zero console errors or uncaught exceptions during real-DOM smoke run', smokeErrors.length === 0, smokeErrors.join(' | '));

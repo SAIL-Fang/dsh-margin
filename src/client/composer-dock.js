@@ -17,10 +17,72 @@ function findDisabledNativeSendButton(dockEl) {
   return null;
 }
 
+function resolveComposerCard(seat, editable) {
+  const cardFromEditable = editable && typeof editable.closest === 'function'
+    ? editable.closest('[data-composer-card]')
+    : null;
+  if (cardFromEditable) return cardFromEditable;
+  const resolvedSeat = seat
+    || (editable && typeof editable.closest === 'function' ? editable.closest('[data-composer-seat]') : null);
+  if (resolvedSeat && typeof resolvedSeat.querySelector === 'function') {
+    return resolvedSeat.querySelector('[data-composer-card]');
+  }
+  return null;
+}
+
+export function composerHasDraftOrAttachments({ seat, editable, inputState } = {}) {
+  if (inputState && typeof inputState === 'object') {
+    if (typeof inputState.draft === 'string' && inputState.draft.trim() !== '') return true;
+    if (Array.isArray(inputState.attachmentIds) && inputState.attachmentIds.length > 0) return true;
+    if (typeof inputState.attachmentCount === 'number' && inputState.attachmentCount > 0) return true;
+  }
+  if (editable) {
+    const draftText = (editable.textContent || '').replace(/\u200B/g, '').trim();
+    if (draftText !== '') return true;
+    if (typeof editable.querySelector === 'function' && editable.querySelector('[data-lexical-decorator="true"]')) {
+      return true;
+    }
+  }
+  // Defense-in-depth fallback when `useInput`/`input` is unavailable:
+  // DSH renders pasted/attached image thumbnails inside `[data-composer-card]`.
+  const card = resolveComposerCard(seat, editable);
+  if (card && typeof card.querySelectorAll === 'function') {
+    const imgs = card.querySelectorAll('img');
+    for (let i = 0; i < imgs.length; i += 1) {
+      if (!imgs[i].closest?.('[data-dsh-side-ui]')) return true;
+    }
+  }
+  return false;
+}
+
+export function composerHasOpenMenu({ seat, editable } = {}) {
+  const card = resolveComposerCard(seat, editable);
+  if (card && typeof card.querySelector === 'function') {
+    const overlay = card.querySelector('[data-composer-overlay]');
+    if (overlay && overlay.querySelector('[role="listbox"], [role="option"], [role="menu"]')) {
+      return true;
+    }
+  }
+  const resolvedSeat = seat
+    || (editable && typeof editable.closest === 'function' ? editable.closest('[data-composer-seat]') : null);
+  if (resolvedSeat && typeof resolvedSeat.querySelector === 'function') {
+    const openMenuBtn = resolvedSeat.querySelector('button[aria-haspopup="listbox"][aria-expanded="true"]');
+    if (openMenuBtn && !openMenuBtn.closest?.('[data-dsh-side-ui]')) return true;
+  }
+  return false;
+}
+
+export function composerHasNativeContent({ seat, editable, inputState } = {}) {
+  if (inputState && typeof inputState.phase === 'string' && inputState.phase !== 'plain') return true;
+  if (composerHasDraftOrAttachments({ seat, editable, inputState })) return true;
+  if (composerHasOpenMenu({ seat, editable })) return true;
+  return false;
+}
+
 export function createComposerNotesDock(React, ReactDOM, { ctx, controller, highlights, translate }) {
   const h = React.createElement;
 
-  return function ComposerNotesDock({ sessionId }) {
+  return function ComposerNotesDock({ sessionId, useInput, input, inputActions }) {
     const [tick, setTick] = React.useState(0);
     const [open, setOpen] = React.useState(false);
     const [pinned, setPinned] = React.useState(false);
@@ -33,6 +95,29 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
     const chipRef = React.useRef(null);
     const cardRef = React.useRef(null);
     const closeTimerRef = React.useRef(null);
+
+    const inputDraft = typeof useInput === 'function'
+      ? useInput((s) => (typeof s?.draft === 'string' ? s.draft : ''))
+      : (typeof input?.draft === 'string' ? input.draft : '');
+    const inputAttachmentCount = typeof useInput === 'function'
+      ? useInput((s) => (Array.isArray(s?.attachmentIds) ? s.attachmentIds.length : 0))
+      : (Array.isArray(input?.attachmentIds) ? input.attachmentIds.length : 0);
+    const inputPhase = typeof useInput === 'function'
+      ? useInput((s) => (typeof s?.phase === 'string' ? s.phase : 'plain'))
+      : (typeof input?.phase === 'string' ? input.phase : 'plain');
+    const hasInputStore = typeof useInput === 'function' || Boolean(input && typeof input === 'object');
+    const liveInputState = hasInputStore
+      ? { draft: inputDraft, attachmentCount: inputAttachmentCount, phase: inputPhase }
+      : null;
+    const inputStateRef = React.useRef(liveInputState);
+    inputStateRef.current = liveInputState;
+    const hasNativeInputState = Boolean(
+      liveInputState && (
+        liveInputState.draft.trim() !== ''
+        || liveInputState.attachmentCount > 0
+        || liveInputState.phase !== 'plain'
+      ),
+    );
 
     React.useEffect(() => {
       const unsub = controller.subscribe(() => setTick((v) => v + 1));
@@ -112,17 +197,26 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
         const target = event.target instanceof Element ? event.target : null;
         if (!target) return;
         const editable = target.closest('[contenteditable="true"]');
-        if (!editable || !editable.closest('[data-composer-seat]')) return;
+        const editableSeat = editable ? editable.closest('[data-composer-seat]') : null;
+        if (!editable || !editableSeat) return;
         // Scope to the matching session's composer (main vs specific side chat).
-        const sideRoot = editable.closest('[data-dsh-side-session-id]');
-        const targetSid = sideRoot
-          ? sideRoot.getAttribute('data-dsh-side-session-id')
-          : (ctx.sidebarRight?.mounted?.getSnapshot?.() || null);
-        if (targetSid !== sessionId) return;
-        // Only intercept when composer has no typed text and no active slash command menu.
-        const draftText = (editable.textContent || '').replace(/\u200B/g, '').trim();
-        if (draftText !== '') return;
-        if (editable.querySelector('[data-lexical-decorator="true"]')) return;
+        const dockSeat = dockRef.current?.closest?.('[data-composer-seat]') || null;
+        if (dockSeat) {
+          if (editableSeat !== dockSeat) return;
+        } else {
+          const sideRoot = editable.closest('[data-dsh-side-session-id]');
+          const targetSid = sideRoot
+            ? sideRoot.getAttribute('data-dsh-side-session-id')
+            : (ctx.sidebarRight?.mounted?.getSnapshot?.() || null);
+          if (targetSid !== sessionId) return;
+        }
+        // Only intercept when the composer is genuinely empty (no draft text, no pasted/attached
+        // images or files, no lexical decorators, and no open command menu). Otherwise let DSH's
+        // native Enter handler submit so installSendInterceptor merges pending annotations with
+        // the composer's attachments and text.
+        if (composerHasNativeContent({ seat: editableSeat, editable, inputState: inputStateRef.current })) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         void controller.sendPendingAnnotationsNow(sessionId);
@@ -134,9 +228,9 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
     }, [sessionId, pending.length]);
 
     // Mirror an active bright Send button directly over DSH's disabled bottom-right ↑ button
-    // whenever annotations are attached and the composer text box is empty.
+    // whenever annotations are attached and the composer has no native draft text or attachments.
     React.useEffect(() => {
-      if (!sessionId || pending.length === 0) {
+      if (!sessionId || pending.length === 0 || hasNativeInputState) {
         setSendBtnRect(null);
         return undefined;
       }
@@ -145,6 +239,12 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
         if (frameId !== null) return;
         frameId = window.requestAnimationFrame(() => {
           frameId = null;
+          const seat = dockRef.current?.closest('[data-composer-seat]') || dockRef.current?.parentElement;
+          const editable = seat?.querySelector?.('[contenteditable="true"]') || null;
+          if (composerHasNativeContent({ seat, editable, inputState: inputStateRef.current })) {
+            setSendBtnRect((prev) => (prev === null ? prev : null));
+            return;
+          }
           const hit = findDisabledNativeSendButton(dockRef.current);
           if (!hit) {
             setSendBtnRect((prev) => (prev === null ? prev : null));
@@ -189,7 +289,7 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
         window.removeEventListener('resize', syncSendOverlay);
         document.removeEventListener('scroll', syncSendOverlay, true);
       };
-    }, [sessionId, pending.length]);
+    }, [sessionId, pending.length, hasNativeInputState]);
 
     if (!sessionId || pending.length === 0) return null;
 
@@ -253,6 +353,20 @@ export function createComposerNotesDock(React, ReactDOM, { ctx, controller, high
 
     const handleSendNow = async () => {
       if (busy) return;
+      const currentInput = inputStateRef.current;
+      const phase = currentInput?.phase || 'plain';
+      if (phase === 'adjudicating' || phase === 'submitting' || phase === 'sending') return;
+      const seat = dockRef.current?.closest?.('[data-composer-seat]') || dockRef.current?.parentElement || null;
+      const editable = seat?.querySelector?.('[contenteditable="true"]') || null;
+      const shouldUseNativeSubmit = phase === 'plain'
+        && typeof inputActions?.submit === 'function'
+        && composerHasDraftOrAttachments({ seat, editable, inputState: currentInput });
+      if (shouldUseNativeSubmit) {
+        setOpen(false);
+        setPinned(false);
+        inputActions.submit();
+        return;
+      }
       setBusy(true);
       try {
         await controller.sendPendingAnnotationsNow(sessionId);

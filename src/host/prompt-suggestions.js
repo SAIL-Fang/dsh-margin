@@ -31,6 +31,10 @@ const NON_TURN_PURPOSES = new Set([
   'review',
   'memory',
   'mem0',
+  'timeline-report',
+  'onboarding_use_case',
+  'turn-outline',
+  'outline',
 ]);
 
 export function isSubagentSession(session) {

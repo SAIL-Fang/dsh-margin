@@ -175,6 +175,8 @@ export class SideClientController {
     this.fileUpload = typeof ctx.get === 'function' ? (ctx.get('fileUpload') || null) : (ctx.fileUpload || null);
     this.bundles = new Map();
     this.loading = new Set();
+    this.loadingStartedAt = new Map();
+    this.refreshQueued = new Set();
     this.listeners = new Set();
     this.forkInFlight = new Map();
     this.inputActionsBySession = new Map();
@@ -575,10 +577,17 @@ export class SideClientController {
     this._notify();
   }
 
-  async refresh(sessionId) {
+  async refresh(sessionId, options = {}) {
     if (!sessionId || this.disposed) return this.getBundle(sessionId);
-    if (this.loading.has(sessionId)) return this.getBundle(sessionId);
+    if (this.loading.has(sessionId)) {
+      const startedAt = this.loadingStartedAt.get(sessionId) || 0;
+      if (options?.force === true || (Date.now() - startedAt) >= 30) {
+        this.refreshQueued.add(sessionId);
+      }
+      return this.getBundle(sessionId);
+    }
     this.loading.add(sessionId);
+    this.loadingStartedAt.set(sessionId, Date.now());
     try {
       const res = await fetch(`.${API_PATH}?sessionId=${encodeURIComponent(sessionId)}&includeParent=1`, {
         method: 'GET',
@@ -600,6 +609,10 @@ export class SideClientController {
       this._notify();
     } finally {
       this.loading.delete(sessionId);
+      this.loadingStartedAt.delete(sessionId);
+      if (!this.disposed && this.refreshQueued.delete(sessionId)) {
+        void this.refresh(sessionId);
+      }
     }
     return this.getBundle(sessionId);
   }
@@ -1417,6 +1430,7 @@ export class SideClientController {
 
   dispose() {
     this.disposed = true;
+    this.refreshQueued.clear();
     this.listeners.clear();
   }
 }

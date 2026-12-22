@@ -102,9 +102,35 @@ function lgBuildRimMask(w, h, radius, strokeW, blurStd) {
   return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
 }
 
-function extractLatestAssistantState(snapshot) {
+const TERMINAL_NON_ASSISTANT_KINDS = new Set([
+  'user',
+  'steering',
+  'tool-call',
+  'turn-error',
+  'turn-max-tokens',
+]);
+
+const EMPTY_ASSISTANT_STATE = Object.freeze({
+  key: '',
+  turn: null,
+  endedWithAssistant: false,
+  blockedByChat: false,
+  text: '',
+});
+
+export function isSameLatestAssistantState(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.key === b.key
+    && a.turn === b.turn
+    && a.endedWithAssistant === b.endedWithAssistant
+    && a.blockedByChat === b.blockedByChat
+    && a.text === b.text;
+}
+
+export function extractLatestAssistantState(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.order) || !snapshot.nodes || typeof snapshot.nodes.get !== 'function') {
-    return { key: '', turn: null, endedWithAssistant: false, text: '' };
+    return EMPTY_ASSISTANT_STATE;
   }
   const order = snapshot.order;
   for (let i = order.length - 1; i >= 0; i -= 1) {
@@ -112,11 +138,16 @@ function extractLatestAssistantState(snapshot) {
     const node = snapshot.nodes.get(key);
     if (!node || node.visibility === 'hidden') continue;
     const kind = node.kind;
-    if (kind === 'turn-tail' || kind === 'turn-process' || kind === 'turn-trigger') continue;
     if (kind === 'assistant-step') {
       const data = node.data || {};
       if (data.status !== 'settled') {
-        return { key: '', turn: data.turn ?? null, endedWithAssistant: false, text: '' };
+        return {
+          key: '',
+          turn: data.turn ?? null,
+          endedWithAssistant: false,
+          blockedByChat: true,
+          text: '',
+        };
       }
       const blocks = Array.isArray(data.blocks) ? data.blocks : [];
       const textParts = [];
@@ -130,13 +161,24 @@ function extractLatestAssistantState(snapshot) {
         key: `${data.turn ?? ''}:${data.step ?? ''}:${seq}`,
         turn: data.turn ?? null,
         endedWithAssistant: true,
+        blockedByChat: false,
         text: textParts.join('\n'),
       };
     }
-    // Latest visible node is a user message, error, command, etc. — do not show stale suggestions.
-    return { key: '', turn: null, endedWithAssistant: false, text: '' };
+    if (TERMINAL_NON_ASSISTANT_KINDS.has(kind)) {
+      // Latest visible conversation node is a newer user message, steering input, tool call, or error.
+      return {
+        key: '',
+        turn: null,
+        endedWithAssistant: false,
+        blockedByChat: true,
+        text: '',
+      };
+    }
+    // Skip non-blocking trailing metadata/chrome nodes (turn-tail, turn-process, turn-trigger,
+    // system-prompt update notices, inherited-history, compaction, slash commands, context, etc.).
   }
-  return { key: '', turn: null, endedWithAssistant: false, text: '' };
+  return EMPTY_ASSISTANT_STATE;
 }
 
 function focusSessionComposer(ctx, sessionId) {
@@ -458,12 +500,19 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
 
     const running = typeof useSession === 'function' ? useSession((s) => Boolean(s?.running)) : false;
     const readOnly = typeof useSession === 'function'
-      ? useSession((s) => Boolean(s?.removed || (s?.subagent !== null && s?.subagent?.address?.mode !== 'continuable')))
+      ? useSession((s) => Boolean(s?.removed || (s?.subagent != null && s?.subagent?.address?.mode !== 'continuable')))
       : false;
+    const openState = typeof useSession === 'function'
+      ? useSession((s) => (typeof s?.openState === 'string' ? s.openState : ''))
+      : '';
     const draft = typeof useInput === 'function' ? useInput((s) => (typeof s?.draft === 'string' ? s.draft : '')) : '';
     const latestAssistant = typeof useChat === 'function'
-      ? useChat((snapshot) => extractLatestAssistantState(snapshot))
-      : { key: '', turn: null, endedWithAssistant: false, text: '' };
+      ? useChat(extractLatestAssistantState, isSameLatestAssistantState)
+      : EMPTY_ASSISTANT_STATE;
+
+    React.useEffect(() => {
+      setDismissedKey('');
+    }, [sessionId]);
 
     React.useEffect(() => {
       const unsub = controller.subscribe(() => setTick((v) => v + 1));
@@ -476,7 +525,7 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
       };
     }, []);
 
-    // Refresh bundle whenever the session changes, finishes a turn, or settles a new assistant step.
+    // Refresh bundle whenever the session changes, opens, finishes a turn, or settles a new assistant step.
     React.useEffect(() => {
       if (!sessionId) return undefined;
       const wasRunning = prevRunningRef.current;
@@ -485,17 +534,17 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
         setHoverTip(null);
         return undefined;
       }
-      void controller.refresh(sessionId);
+      void controller.refresh(sessionId, { force: wasRunning });
       let retryTimer = null;
       if (wasRunning) {
         retryTimer = setTimeout(() => {
-          void controller.refresh(sessionId);
+          void controller.refresh(sessionId, { force: true });
         }, 220);
       }
       return () => {
         if (retryTimer) clearTimeout(retryTimer);
       };
-    }, [sessionId, running, latestAssistant.key]);
+    }, [sessionId, running, openState, latestAssistant.key]);
 
     void tick;
 
@@ -510,8 +559,9 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
 
     const options = React.useMemo(() => {
       if (!enabled || running || readOnly || !sessionId) return [];
-      // If chat snapshot clearly shows a newer non-assistant turn (e.g. user message or error), hide stale suggestions.
-      if (typeof useChat === 'function' && !latestAssistant.endedWithAssistant) return [];
+      // Only hide persisted suggestions when chat snapshot explicitly shows a newer
+      // user message, steering input, tool call, error, or unsettled assistant step.
+      if (typeof useChat === 'function' && latestAssistant.blockedByChat) return [];
       if (stored && Array.isArray(stored.options) && stored.options.length > 0) {
         return stored.options;
       }
@@ -519,7 +569,7 @@ export function createPromptSuggestionsComponents(React, ReactDOM, { ctx, contro
         return fallbackParsed.options;
       }
       return [];
-    }, [enabled, running, readOnly, sessionId, useChat, latestAssistant.endedWithAssistant, stored, fallbackParsed]);
+    }, [enabled, running, readOnly, sessionId, useChat, latestAssistant.blockedByChat, stored, fallbackParsed]);
 
     const sourceKey = stored?.sourceKey || latestAssistant.key || options.join('\0');
     const visible = options.length > 0 && dismissedKey !== sourceKey;

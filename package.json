@@ -1,6 +1,6 @@
 {
   "name": "@sail-fang/dsh-margin",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "type": "module",
   "description": "Codex-style sidebar forked chat, Liquid Glass follow-up prompt suggestions, inline text & visual document annotations (PPT/PDF/Image/HTML), latest-message in-place editing with image/file uploads, and Cmd+F in-session search for DeepSeek Harness.",
   "license": "MIT",

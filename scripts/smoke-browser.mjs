@@ -344,6 +344,8 @@ window.__ModuleLoader__ = {
     // Stub fetch for /api/dsh-side bundles so Suggestions & Edit run cleanly offline.
     const origFetch = window.fetch;
     let smokeAnnotations = [];
+    let smokeSideAnnotations = [];
+    let smokeSideChats = [];
     window.fetch = async (url, init) => {
       const s = String(url);
       if (s.includes('/api/dsh-side')) {
@@ -351,26 +353,33 @@ window.__ModuleLoader__ = {
         try { body = init?.body ? JSON.parse(String(init.body)) : null; } catch {}
         if (body && body.action === 'annotation.update') {
           let updated = null;
-          smokeAnnotations = smokeAnnotations.map((a) => {
+          const patchList = (list) => list.map((a) => {
             if (a.id !== body.id) return a;
-            updated = { ...a, status: body.status || a.status };
+            updated = {
+              ...a,
+              ...(body.status !== undefined ? { status: body.status } : {}),
+              ...(body.comment !== undefined ? { comment: body.comment } : {}),
+            };
             return updated;
           });
-          return new Response(JSON.stringify({ ok: true, data: updated || { id: body.id, status: body.status } }), {
+          smokeAnnotations = patchList(smokeAnnotations);
+          smokeSideAnnotations = patchList(smokeSideAnnotations);
+          return new Response(JSON.stringify({ ok: true, data: updated || { id: body.id, status: body.status, comment: body.comment } }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        const isSideReq = s.includes('sessionId=sess-side-1');
         return new Response(JSON.stringify({
           ok: true,
           data: {
-            sessionId: 'sess-smoke',
-            annotations: smokeAnnotations,
+            sessionId: isSideReq ? 'sess-side-1' : 'sess-smoke',
+            annotations: isSideReq ? smokeSideAnnotations : smokeAnnotations,
             parentAnnotations: [],
-            sideChats: [],
+            sideChats: isSideReq ? [] : smokeSideChats,
             forkInfo: null,
             hiddenTurns: [],
-            allSideChatIds: [],
+            allSideChatIds: smokeSideChats.map((sc) => sc.sideSessionId),
             promptSuggestions: {
               options: ['改回 still_true，并补上任务提示', '只把那条改回 still_true', '先不改'],
               sourceKey: 'smoke-sug-1',
@@ -703,6 +712,110 @@ window.__ModuleLoader__ = {
         && secondSent.text.includes('空框回车发送')
       ),
       secondSent ? \`prevented=\${enterEmptyEv.defaultPrevented} atts=\${JSON.stringify(secondSent.attachmentIds)}\` : \`prevented=\${enterEmptyEv.defaultPrevented} no second send\`,
+    );
+
+    // ---- Test 5: Main-chat + Side-chat annotation pin hover card & inline edit ----
+    const overlayEntry = (slotsByName.get('shell.overlay') || []).find((e) => e.meta.id === 'dsh-side-selection-overlay');
+    const mainMsgEl = document.createElement('div');
+    mainMsgEl.setAttribute('data-text-interaction-source', '1');
+    mainMsgEl.style.cssText = 'position:fixed;left:40px;top:140px;width:420px;height:40px;';
+    mainMsgEl.textContent = '这是主对话高亮文本用来测试气泡';
+    document.body.appendChild(mainMsgEl);
+
+    const sideRootEl = document.createElement('div');
+    sideRootEl.setAttribute('data-sidebar-chat', '');
+    sideRootEl.setAttribute('data-dsh-side-chat', '');
+    sideRootEl.setAttribute('data-dsh-side-session-id', 'sess-side-1');
+    sideRootEl.style.cssText = 'position:fixed;right:20px;top:140px;width:360px;height:260px;';
+    const sideScrollEl = document.createElement('div');
+    sideScrollEl.setAttribute('data-conversation-scroll', '1');
+    sideScrollEl.style.cssText = 'width:100%;height:100%;';
+    sideScrollEl.textContent = '这是侧边对话高亮文本用来测试浮窗';
+    sideRootEl.appendChild(sideScrollEl);
+    document.body.appendChild(sideRootEl);
+
+    const overlayHost = document.createElement('div');
+    overlayHost.id = 'overlay-host';
+    document.body.appendChild(overlayHost);
+
+    smokeSideChats = [{ sideSessionId: 'sess-side-1', parentSessionId: 'sess-smoke' }];
+    smokeAnnotations = [{
+      id: 'pin-main-1',
+      sessionId: 'sess-smoke',
+      status: 'open',
+      selectedText: '主对话高亮文本',
+      comment: '主对话原始评论',
+      tag: 'comment',
+      anchor: { exact: '主对话高亮文本', prefix: '这是', suffix: '用来测试气泡', sourceKind: 'chat' },
+    }];
+    smokeSideAnnotations = [{
+      id: 'pin-side-1',
+      sessionId: 'sess-side-1',
+      status: 'open',
+      selectedText: '侧边对话高亮文本',
+      comment: '侧边原始评论',
+      tag: 'comment',
+      anchor: { exact: '侧边对话高亮文本', prefix: '这是', suffix: '用来测试浮窗', sourceKind: 'sidebar' },
+    }];
+    // Refresh side-chat bundle via ComposerNotesDock so controller holds sess-side-1 annotations.
+    const sideDockHost = document.createElement('div');
+    document.body.appendChild(sideDockHost);
+    window.__SmokeMount('side-notes-dock', sideDockHost, () =>
+      window.__SmokeReact.createElement(ComposerNotesDock, { sessionId: 'sess-side-1' }),
+    );
+    window.__SmokeMount('selection-overlay', overlayHost, () =>
+      window.__SmokeReact.createElement(overlayEntry.comp, {}),
+    );
+    await new Promise((r) => setTimeout(r, 220));
+
+    const renderedPins = [...document.querySelectorAll('[data-dsh-side-ui="annotation-pin"]')];
+    const sidePin = renderedPins.find((el) => (el.getAttribute('aria-label') || '').includes('侧边原始评论'));
+    assertCheck(
+      'SelectionOverlay renders numbered pins for BOTH main chat and side chat',
+      renderedPins.length === 2 && Boolean(sidePin),
+      \`pins=\${renderedPins.length}\`,
+    );
+
+    // Hover the side-chat pin -> floating preview card opens inside viewport
+    if (sidePin) {
+      sidePin.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      sidePin.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+    }
+    await new Promise((r) => setTimeout(r, 60));
+    const pinCard = document.querySelector('[data-dsh-side-ui="annotation-pin-card"]');
+    const pinCardRect = pinCard ? pinCard.getBoundingClientRect() : null;
+    assertCheck(
+      'Hovering side-chat pin opens floating card with comment inside viewport',
+      Boolean(
+        pinCard
+        && pinCard.textContent.includes('侧边对话高亮文本')
+        && pinCard.textContent.includes('侧边原始评论')
+        && pinCardRect
+        && pinCardRect.left >= 8
+        && pinCardRect.right <= window.innerWidth - 4
+      ),
+      pinCardRect ? \`left=\${Math.round(pinCardRect.left)} right=\${Math.round(pinCardRect.right)}\` : 'no pin card',
+    );
+
+    // Click Edit button inside side-chat pin card, update comment, and save
+    const pinEditBtn = pinCard?.querySelector('.dsh-side-dock-item-actions button');
+    pinEditBtn?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const pinTa = document.querySelector('[data-dsh-side-ui="annotation-pin-card"] textarea.dsh-side-textarea');
+    if (pinTa) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(pinTa, '侧边已修改评论');
+      pinTa.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    const pinSaveBtn = document.querySelector('[data-dsh-side-ui="annotation-pin-card"] .dsh-side-btn--primary');
+    pinSaveBtn?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const updatedCardText = document.querySelector('[data-dsh-side-ui="annotation-pin-card"]')?.textContent || '';
+    assertCheck(
+      'Inline edit inside side-chat pin card persists and updates displayed comment immediately',
+      updatedCardText.includes('侧边已修改评论') && smokeSideAnnotations[0]?.comment === '侧边已修改评论',
+      \`stored="\${smokeSideAnnotations[0]?.comment || ''}"\`,
     );
 
     assertCheck('Zero console errors or uncaught exceptions during real-DOM smoke run', smokeErrors.length === 0, smokeErrors.join(' | '));

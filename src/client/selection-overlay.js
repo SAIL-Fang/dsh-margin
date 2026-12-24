@@ -231,25 +231,28 @@ function placeFloatingBox(anchorRect, boxWidth, boxHeight, options = {}) {
   return { left, top };
 }
 
-function computeVisiblePins(annotations) {
+function computeVisiblePins(annotations, options = {}) {
   const pins = [];
   if (!Array.isArray(annotations) || annotations.length === 0 || typeof document === 'undefined') return pins;
   const vw = window.innerWidth || 1024;
   const vh = window.innerHeight || 768;
+  const { sessionId = null, scopeRoot = null, strictScope = false } = options;
 
   for (let i = 0; i < annotations.length; i += 1) {
     const item = annotations[i];
-    const range = findRangeForAnnotation(item);
+    const range = findRangeForAnnotation(item, scopeRoot ? { scopeRoot, strictScope } : {});
     if (!range) continue;
     const rects = [...range.getClientRects()].filter((r) => r.width > 0 || r.height > 0);
     const targetRect = rects.length > 0 ? rects[rects.length - 1] : range.getBoundingClientRect();
     if (!targetRect || (targetRect.width === 0 && targetRect.height === 0)) continue;
 
     const el = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
-    const scrollContainer = el?.closest('[data-conversation-scroll]');
-    if (scrollContainer) {
-      const sRect = scrollContainer.getBoundingClientRect();
-      const composer = scrollContainer.querySelector('[data-composer-seat]');
+    const clipContainer = el?.closest('[data-conversation-scroll]') || scopeRoot;
+    if (clipContainer) {
+      const sRect = clipContainer.getBoundingClientRect();
+      const composer = typeof clipContainer.querySelector === 'function'
+        ? clipContainer.querySelector('[data-composer-seat]')
+        : null;
       const bottomLimit = composer ? Math.min(sRect.bottom, composer.getBoundingClientRect().top) : sRect.bottom;
       if (targetRect.bottom < sRect.top + 8 || targetRect.top > bottomLimit - 8) continue;
       if (targetRect.right < sRect.left || targetRect.left > sRect.right) continue;
@@ -259,6 +262,7 @@ function computeVisiblePins(annotations) {
 
     pins.push({
       id: item.id,
+      sessionId: sessionId || item.sessionId || null,
       index: i + 1,
       item,
       left: Math.max(12, Math.min(targetRect.right, vw - 36)),
@@ -316,8 +320,15 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
     const [barWidth, setBarWidth] = React.useState(260);
     const [barHeight, setBarHeight] = React.useState(42);
     const [pins, setPins] = React.useState([]);
+    const [activePinId, setActivePinId] = React.useState(null);
+    const [pinPinned, setPinPinned] = React.useState(false);
+    const [pinEditing, setPinEditing] = React.useState(false);
+    const [pinEditText, setPinEditText] = React.useState('');
+    const [pinBusy, setPinBusy] = React.useState(false);
     const barRef = React.useRef(null);
     const inputRef = React.useRef(null);
+    const pinCardRef = React.useRef(null);
+    const pinCloseTimerRef = React.useRef(null);
     const composerOpenRef = React.useRef(false);
     composerOpenRef.current = composerOpen;
 
@@ -348,6 +359,27 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
       }
       let debounceTimer = null;
       let frameId = null;
+      const collectVisiblePins = () => {
+        const pendingMain = controller.getPendingComposerAnnotations(activeSessionId);
+        const bundle = controller.getBundle(activeSessionId);
+        const allPins = [...computeVisiblePins(pendingMain, { sessionId: activeSessionId })];
+        if (typeof document !== 'undefined') {
+          for (const side of bundle.sideChats) {
+            const childPending = controller.getPendingComposerAnnotations(side.sideSessionId);
+            if (childPending.length === 0) continue;
+            const sideRoot = document.querySelector(`[data-dsh-side-session-id="${side.sideSessionId}"]`);
+            if (!sideRoot) continue;
+            const sideRect = sideRoot.getBoundingClientRect();
+            if (sideRect.width <= 0 || sideRect.height <= 0) continue;
+            allPins.push(...computeVisiblePins(childPending, {
+              sessionId: side.sideSessionId,
+              scopeRoot: sideRoot,
+              strictScope: true,
+            }));
+          }
+        }
+        return allPins;
+      };
       const runSync = () => {
         const pendingMain = controller.getPendingComposerAnnotations(activeSessionId);
         const bundle = controller.getBundle(activeSessionId);
@@ -391,7 +423,7 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
           }
         }
         highlights.sync(allItems);
-        setPins(computeVisiblePins(pendingMain));
+        setPins(collectVisiblePins());
       };
       const scheduleSync = () => {
         if (debounceTimer) clearTimeout(debounceTimer);
@@ -404,8 +436,7 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
         if (frameId !== null) return;
         frameId = window.requestAnimationFrame(() => {
           frameId = null;
-          const pendingMain = controller.getPendingComposerAnnotations(activeSessionId);
-          setPins(computeVisiblePins(pendingMain));
+          setPins(collectVisiblePins());
         });
       };
       runSync();
@@ -568,26 +599,262 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
       }
     }, [composerOpen, selection, barWidth, barHeight]);
 
+    const cancelPinCloseTimer = React.useCallback(() => {
+      if (pinCloseTimerRef.current) {
+        clearTimeout(pinCloseTimerRef.current);
+        pinCloseTimerRef.current = null;
+      }
+    }, []);
+
+    const closePinCard = React.useCallback(() => {
+      cancelPinCloseTimer();
+      setActivePinId(null);
+      setPinPinned(false);
+      setPinEditing(false);
+      setPinEditText('');
+    }, [cancelPinCloseTimer]);
+
+    React.useEffect(() => () => {
+      cancelPinCloseTimer();
+    }, [cancelPinCloseTimer]);
+
+    React.useEffect(() => {
+      closePinCard();
+    }, [activeSessionId, closePinCard]);
+
+    React.useEffect(() => {
+      if (activePinId && !pins.some((p) => p.id === activePinId)) {
+        closePinCard();
+      }
+    }, [activePinId, pins, closePinCard]);
+
+    React.useEffect(() => {
+      if (selection && activePinId && !pinPinned && !pinEditing) {
+        closePinCard();
+      }
+    }, [selection, activePinId, pinPinned, pinEditing, closePinCard]);
+
+    React.useEffect(() => {
+      if (!activePinId) return undefined;
+      const handleOutside = (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[data-dsh-side-ui="annotation-pin-card"], [data-dsh-side-ui="annotation-pin"]')) return;
+        closePinCard();
+      };
+      const handleKeyDown = (event) => {
+        if (event.key !== 'Escape') return;
+        if (pinEditing) {
+          setPinEditing(false);
+          setPinEditText('');
+        } else {
+          closePinCard();
+        }
+      };
+      document.addEventListener('pointerdown', handleOutside, true);
+      document.addEventListener('keydown', handleKeyDown, true);
+      return () => {
+        document.removeEventListener('pointerdown', handleOutside, true);
+        document.removeEventListener('keydown', handleKeyDown, true);
+      };
+    }, [activePinId, pinEditing, closePinCard]);
+
     const findBarEl = h(SessionFindBar, { activeSessionId });
 
     if (!activeSessionId) return findBarEl;
 
+    const schedulePinClose = () => {
+      if (pinPinned || pinEditing) return;
+      cancelPinCloseTimer();
+      pinCloseTimerRef.current = setTimeout(() => {
+        pinCloseTimerRef.current = null;
+        setActivePinId(null);
+      }, 180);
+    };
+
+    const handlePinHover = (pin) => {
+      cancelPinCloseTimer();
+      if (pinEditing && activePinId && activePinId !== pin.id) return;
+      if (activePinId !== pin.id) {
+        setActivePinId(pin.id);
+        setPinPinned(false);
+        setPinEditing(false);
+        setPinEditText('');
+      }
+    };
+
+    const handlePinClick = (pin, e) => {
+      e.stopPropagation();
+      cancelPinCloseTimer();
+      highlights.locateAndPulse(pin.item);
+      if (activePinId === pin.id && pinPinned) {
+        closePinCard();
+        return;
+      }
+      setActivePinId(pin.id);
+      setPinPinned(true);
+      if (activePinId !== pin.id) {
+        setPinEditing(false);
+        setPinEditText('');
+      }
+    };
+
+    const handlePinSaveEdit = async (pin) => {
+      const trimmed = pinEditText.trim();
+      if (!trimmed || pinBusy) return;
+      setPinBusy(true);
+      try {
+        await controller.updateAnnotation({
+          sessionId: pin.sessionId || pin.item.sessionId || activeSessionId,
+          id: pin.item.id,
+          comment: trimmed,
+        });
+        setPins((prev) => prev.map((p) => (
+          p.id === pin.id ? { ...p, item: { ...p.item, comment: trimmed } } : p
+        )));
+        setPinEditing(false);
+        setPinEditText('');
+      } finally {
+        setPinBusy(false);
+      }
+    };
+
+    const handlePinDelete = async (pin) => {
+      if (pinBusy) return;
+      setPinBusy(true);
+      try {
+        await controller.deleteAnnotation({
+          sessionId: pin.sessionId || pin.item.sessionId || activeSessionId,
+          id: pin.item.id,
+        });
+        closePinCard();
+      } finally {
+        setPinBusy(false);
+      }
+    };
+
+    const activePin = activePinId ? pins.find((p) => p.id === activePinId) || null : null;
+
+    let pinCardEl = null;
+    if (activePin) {
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) || 768;
+      const cardWidth = Math.min(420, Math.max(280, vw - 24));
+      const cardLeft = Math.max(12, Math.min(activePin.left - 16, vw - cardWidth - 12));
+      const pinVisualTop = Math.max(12, activePin.top - 24);
+      const pinVisualBottom = activePin.top + 4;
+      const placeAbove = pinVisualTop >= 210 || pinVisualTop >= vh - pinVisualBottom;
+      const cardStyle = placeAbove
+        ? { left: `${cardLeft}px`, bottom: `${Math.max(12, vh - pinVisualTop + 8)}px`, width: `${cardWidth}px` }
+        : { left: `${cardLeft}px`, top: `${Math.max(12, pinVisualBottom + 8)}px`, width: `${cardWidth}px` };
+      const item = activePin.item;
+
+      pinCardEl = h('div', {
+        ref: pinCardRef,
+        className: 'dsh-side-dock-card dsh-side-pin-card',
+        'data-dsh-side-ui': 'annotation-pin-card',
+        style: cardStyle,
+        onMouseEnter: cancelPinCloseTimer,
+        onMouseLeave: schedulePinClose,
+        onPointerDown: (e) => { e.stopPropagation(); },
+      },
+      h('div', { className: 'dsh-side-dock-list' },
+        h('div', { className: 'dsh-side-dock-item' },
+          h('div', { className: 'dsh-side-dock-num' }, `${activePin.index}.`),
+          h('div', { className: 'dsh-side-dock-content' },
+            h('div', { className: 'dsh-side-dock-item-top' },
+              h('div', { className: 'dsh-side-dock-label' },
+                translate('dock.selectedText'),
+                item.anchor?.label
+                  ? h('span', { className: 'dsh-side-dock-source' }, item.anchor.label)
+                  : null),
+              h('div', { className: 'dsh-side-dock-item-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-side-icon-btn',
+                  title: translate('annotations.edit'),
+                  'aria-label': translate('annotations.edit'),
+                  onClick: () => {
+                    setPinPinned(true);
+                    setPinEditing(true);
+                    setPinEditText(item.comment || '');
+                  },
+                },
+                h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                  h('path', { d: 'M11.4 2.6a1.4 1.4 0 0 1 2 2L5.6 12.4 2.5 13.5l1.1-3.1 7.8-7.8Z' }))),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-side-icon-btn dsh-side-icon-btn--danger',
+                  title: translate('annotations.delete'),
+                  'aria-label': translate('annotations.delete'),
+                  disabled: pinBusy,
+                  onClick: () => { void handlePinDelete(activePin); },
+                },
+                h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+                  h('path', { d: 'M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.2' }))))),
+            h('div', {
+              className: 'dsh-side-dock-selected',
+              title: translate('annotations.locate'),
+              onClick: () => { highlights.locateAndPulse(item); },
+            }, item.selectedText),
+            (pinEditing || item.comment)
+              ? h('div', { className: 'dsh-side-dock-label', style: { marginTop: '6px' } }, translate('dock.userComment'))
+              : null,
+            pinEditing
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' } },
+                h('textarea', {
+                  className: 'dsh-side-textarea',
+                  value: pinEditText,
+                  autoFocus: true,
+                  onChange: (e) => setPinEditText(e.target.value),
+                  onKeyDown: (e) => {
+                    if (e.isComposing || e.nativeEvent?.isComposing) return;
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void handlePinSaveEdit(activePin);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setPinEditing(false);
+                      setPinEditText('');
+                    }
+                  },
+                }),
+                h('div', { className: 'dsh-side-note-actions' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-side-btn dsh-side-btn--primary',
+                    disabled: pinBusy || !pinEditText.trim(),
+                    onClick: () => { void handlePinSaveEdit(activePin); },
+                  }, translate('annotations.save')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-side-btn',
+                    onClick: () => {
+                      setPinEditing(false);
+                      setPinEditText('');
+                    },
+                  }, translate('annotations.cancel'))))
+              : (item.comment ? h('div', { className: 'dsh-side-dock-comment' }, item.comment) : null)))));
+    }
+
     const pinElements = pins.map((pin) => h('button', {
-      key: `pin-${pin.id}`,
+      key: `pin-${pin.sessionId || 'main'}-${pin.id}`,
       type: 'button',
       className: 'dsh-side-pin',
       'data-dsh-side-ui': 'annotation-pin',
-      title: pin.item.comment || pin.item.selectedText,
+      'data-active': activePinId === pin.id ? 'true' : undefined,
+      'aria-expanded': String(activePinId === pin.id),
       'aria-label': `${pin.index}: ${pin.item.comment || pin.item.selectedText}`,
       style: { left: `${pin.left}px`, top: `${pin.top}px` },
-      onClick: (e) => {
-        e.stopPropagation();
-        highlights.locateAndPulse(pin.item);
-      },
+      onMouseEnter: () => handlePinHover(pin),
+      onMouseLeave: schedulePinClose,
+      onClick: (e) => handlePinClick(pin, e),
     }, String(pin.index)));
 
+    const pinLayer = h(React.Fragment, null, pinElements, pinCardEl);
+
     if (!selection) {
-      return h(React.Fragment, null, findBarEl, pinElements);
+      return h(React.Fragment, null, findBarEl, pinLayer);
     }
 
     const localeLang = resolveActiveLocaleCode(ctx);
@@ -655,7 +922,7 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
       const barPos = placeFloatingBox(selection.rect, barWidth, barHeight, { preferAbove: true });
       return h(React.Fragment, null,
         findBarEl,
-        pinElements,
+        pinLayer,
         h('div', {
           ref: barRef,
           className: 'dsh-side-selection-bar',
@@ -692,7 +959,7 @@ export function createSelectionOverlay(React, { ctx, controller, highlights, tra
     const capPos = placeFloatingBox(selection.rect, capsuleWidth, 52, { preferAbove: true });
     return h(React.Fragment, null,
       findBarEl,
-      pinElements,
+      pinLayer,
       h('div', {
         className: 'dsh-side-capsule',
         'data-dsh-side-ui': 'popover',

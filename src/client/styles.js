@@ -223,7 +223,8 @@ export const DSH_SIDE_STYLES = `
   transition: transform 110ms ease, filter 110ms ease;
 }
 
-.dsh-side-pin:hover {
+.dsh-side-pin:hover,
+.dsh-side-pin[data-active='true'] {
   transform: translate(-4px, -98%) scale(1.06);
   filter: brightness(1.08);
 }

@@ -69,23 +69,43 @@ function buildRangeInContainer(root, anchor) {
   }
 }
 
-export function findRangeForAnnotation(annotation) {
+export function findRangeForAnnotation(annotation, options = {}) {
   if (!annotation || typeof document === 'undefined') return null;
   const anchor = annotation.anchor && annotation.anchor.exact
     ? annotation.anchor
     : { exact: annotation.selectedText, prefix: '', suffix: '', sourceKind: 'chat' };
 
+  if (options && options.scopeRoot) {
+    const scopedScroll = typeof options.scopeRoot.querySelector === 'function'
+      ? options.scopeRoot.querySelector('[data-conversation-scroll]')
+      : null;
+    if (scopedScroll) {
+      const scopedRange = buildRangeInContainer(scopedScroll, anchor);
+      if (scopedRange) return scopedRange;
+    }
+    const directRange = buildRangeInContainer(options.scopeRoot, anchor);
+    if (directRange) return directRange;
+    if (options.strictScope) return null;
+  }
+
   const preferSidebar = anchor.sourceKind === 'sidebar';
+  const exactSideRoot = annotation.sessionId
+    ? document.querySelector(`[data-dsh-side-session-id="${annotation.sessionId}"]`)
+    : null;
+  const exactSideScroll = exactSideRoot && typeof exactSideRoot.querySelector === 'function'
+    ? exactSideRoot.querySelector('[data-conversation-scroll]')
+    : null;
   const sidebarRoots = [...document.querySelectorAll('[data-sidebar-chat], [data-sidebar-right-session], [data-sidebar-right-panel]')];
   const scrollRoots = [...document.querySelectorAll('[data-conversation-scroll]')];
   const interactionSources = [...document.querySelectorAll('[data-text-interaction-source]')];
 
   const mainScrollRoots = scrollRoots.filter((el) => !el.closest('[data-sidebar-chat], [data-sidebar-right-session], [data-sidebar-right-panel]'));
   const sideScrollRoots = scrollRoots.filter((el) => el.closest('[data-sidebar-chat], [data-sidebar-right-session], [data-sidebar-right-panel]'));
+  const mainInteractionSources = interactionSources.filter((el) => !el.closest('[data-sidebar-chat], [data-sidebar-right-session], [data-sidebar-right-panel]'));
 
   const candidates = preferSidebar
-    ? [...sideScrollRoots, ...sidebarRoots, ...mainScrollRoots, ...interactionSources]
-    : [...mainScrollRoots, ...interactionSources, ...sideScrollRoots, ...sidebarRoots];
+    ? [exactSideScroll, exactSideRoot, ...sideScrollRoots, ...sidebarRoots, ...mainScrollRoots, ...interactionSources]
+    : [...mainScrollRoots, ...mainInteractionSources, exactSideScroll, exactSideRoot, ...sideScrollRoots, ...sidebarRoots, ...interactionSources];
 
   const seen = new Set();
   for (const root of candidates) {

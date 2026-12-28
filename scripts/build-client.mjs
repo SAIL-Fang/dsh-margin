@@ -28,6 +28,7 @@ export const ORDERED_MODULES = [
   'src/client/composer-dock.js',
   'src/client/sent-notes-node.js',
   'src/client/edit-skill-picker.js',
+  'src/client/edit-reference-picker.js',
   'src/client/editable-user-node.js',
   'src/client/prompt-suggestions.js',
   'src/client/error-boundary.js',

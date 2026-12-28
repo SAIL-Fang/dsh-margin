@@ -8,11 +8,13 @@ import {
   stripRewindMarkersFromLlmOptions,
 } from './src/host/rewind.js';
 import {
+  forkSideChatSession,
   registerSideChatSystemPrompt,
   sanitizeSideChatSession,
 } from './src/host/sidechat-policy.js';
 import {
   appendTailOptionsReminderToLlmOptions,
+  registerPromptSuggestionsPreStepReminder,
   registerPromptSuggestionsSystemPrompt,
   shouldInterceptLlmCallForSuggestions,
   wrapLlmStreamForPromptSuggestions,
@@ -96,6 +98,7 @@ export function apply(ctx, config = {}) {
       const removed = await store.removeSideChat(sideSessionId);
       return { ...removed, promoted: true };
     },
+    forkSideChat: (payload) => forkSideChatSession(ctx, payload),
     sanitizeSideChat: (sideSessionId) => sanitizeSideChatSession(ctx, sideSessionId),
     onSettingsUpdated: () => {
       try { ctx.emit?.('system-prompt/change'); } catch { /* ignore */ }
@@ -106,6 +109,8 @@ export function apply(ctx, config = {}) {
   void store.ensureLoaded().catch(() => {});
 
   if (typeof ctx.on === 'function') {
+    registerPromptSuggestionsPreStepReminder(ctx, store);
+
     ctx.on('llm/stream', (options, next) => {
       try {
         stripRewindMarkersFromLlmOptions(options);

@@ -6,6 +6,7 @@ Mechanical checks (syntax, `export` form, `ORDERED_MODULES` completeness, `clien
 
 - **Wrap every registered UI slot** in `createSlotBoundary` (`src/client/error-boundary.js`) inside `src/client/main.js`. Never register an unguarded component that can crash DSH's conversation tree.
 - **Native fallback on core shadows**: `conversation.chat.node` (`key: 'user'`) shadows DSH's shipped renderer. Its boundary fallback must render DSH's native `conversation.chat.user.content` factory so a plugin error never blanks user messages.
+- **Never re-declare built-in child slots on shadowed entries**: DSH `SlotCore` enforces one declarer per child slot key (`slot "<key>" is already declared`). A shadowing registration (such as `conversation.chat.node` `key: 'user'` or `conversation.chat.text-interaction` `key: 'quote'`) must **never** list already-declared built-in slots (`conversation.chat.user.before`, `conversation.chat.user-actions`, `conversation.chat.selection-actions`) in `children`, or `ctx.slots.register` throws and aborts the entire client plugin load.
 - **Verify against running DSH**: whenever DSH upgrades or a new user-message field appears, inspect the installed `app.asar` (`@deepseek-ai/dsh-client-ui-chat`, `@deepseek-ai/dsh-client-ui-conversation`) instead of guessing props or slot contracts.
 
 ## 2. Inline Message Editor Four-Shape Matrix

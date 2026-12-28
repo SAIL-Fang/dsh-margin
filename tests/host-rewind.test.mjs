@@ -122,7 +122,7 @@ test('rewindSessionInPlace appends empty developer surfaceOp replace, persists h
     assert.equal(appendedCalls[0].type, 'user/message');
     assert.equal(appendedCalls[0].data.role, 'user');
     assert.equal(appendedCalls[0].data.source.kind, REWIND_SOURCE_KIND);
-    assert.equal(appendedCalls[0].data.content.length, 1);
+    assert.deepEqual(appendedCalls[0].data.content, []);
     assert.deepEqual(appendedCalls[0].surfaceOp, { op: 'replace', startSeq: 6, endSeq: 11 });
     assert.deepEqual(appendedCalls[0].sourceEventSeqs, [6, 7, 10, 11]);
 
@@ -138,6 +138,14 @@ test('rewindSessionInPlace appends empty developer surfaceOp replace, persists h
     assert.equal(stripRewindMarkersFromLlmOptions(llmOptions), true);
     assert.equal(llmOptions.messages.length, 2);
     assert.equal(llmOptions.messages[1].content[0].text, 'real edited question');
+
+    // DSH 0.4.0 deep-frozen llm/stream options must return false cleanly without throwing
+    const frozenOpts = Object.freeze({
+      messages: Object.freeze([
+        Object.freeze({ role: 'user', source: Object.freeze({ kind: REWIND_SOURCE_KIND }), content: Object.freeze([]) }),
+      ]),
+    });
+    assert.equal(stripRewindMarkersFromLlmOptions(frozenOpts), false);
 
     // Verify hiddenTurns persists across SideStore restarts
     await store.flush();
@@ -525,7 +533,7 @@ test('inspectRewindChanges and rewindSessionInPlace notify LLM of disk changes b
     assert.equal(llmOpts.messages[1].source.kind, REWIND_WORKSPACE_NOTE_SOURCE_KIND);
     assert.equal(llmOpts.messages[2].content[0].text, 'edited prompt');
 
-    // 3. Rewind with notifyLlm=false -> silent marker only
+    // 3. Rewind with notifyLlm=false -> format-v4-valid silent empty user/message placeholder (content: [], zero text leaked to LLM)
     const env2 = makeEnv();
     const resSilent = await rewindSessionInPlace(env2.mockCtx, store, {
       sessionId: 'sess-disk',
@@ -536,8 +544,9 @@ test('inspectRewindChanges and rewindSessionInPlace notify LLM of disk changes b
     });
     assert.equal(resSilent.workspaceChanges.hasChanges, true);
     assert.equal(resSilent.workspaceChanges.notifiedLlm, false);
+    assert.equal(env2.appendedCalls[0].type, 'user/message');
     assert.equal(env2.appendedCalls[0].data.source.kind, REWIND_SOURCE_KIND);
-    assert.equal(env2.appendedCalls[0].data.content[0].text, REWIND_MARKER_TEXT);
+    assert.deepEqual(env2.appendedCalls[0].data.content, []);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

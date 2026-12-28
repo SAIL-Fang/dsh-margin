@@ -183,6 +183,7 @@ export class SideClientController {
     this.knownSideChatIds = readAllSideChatIds();
     this.discardedSideChatIds = new Set();
     this.supportsNativeSideOrigin = true;
+    this.supportsHostSideFork = true;
     this.attachVisualImages = readAttachVisualImagesPref();
     this.promptSuggestionsEnabled = readPromptSuggestionsPref();
     this.visualBaseSnapshots = new Map();
@@ -629,6 +630,7 @@ export class SideClientController {
       const msg = json?.error?.message || `HTTP ${res.status}`;
       const err = new Error(msg);
       err.status = res.status;
+      err.code = json?.error?.code || '';
       throw err;
     }
     this.offline = false;
@@ -879,6 +881,32 @@ export class SideClientController {
   }
 
   async _forkSideSession(baseOpts) {
+    // 1. Prefer Host-side native fork (DSH 0.4.0+ sessionController.forkSession -> durable origin:'side').
+    if (this.supportsHostSideFork) {
+      try {
+        const res = await this._post({
+          action: 'sidechat.fork',
+          sessionId: baseOpts.sessionId,
+          ...(typeof baseOpts.atSeq === 'number' ? { atSeq: baseOpts.atSeq } : {}),
+        });
+        if (res && typeof res.sessionId === 'string' && res.sessionId) {
+          return res.sessionId;
+        }
+      } catch (err) {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || err || '');
+        const isUnavailable = code === 'FORK_UNAVAILABLE'
+          || msg.includes('fork-unavailable')
+          || msg.includes('no completed turn');
+        if (isUnavailable) {
+          throw err;
+        }
+        if (code === 'HOST_FORK_UNAVAILABLE' || code === 'UNKNOWN_ACTION' || msg.includes('Unsupported action') || err?.status === 501 || err?.status === 400) {
+          this.supportsHostSideFork = false;
+        }
+      }
+    }
+    // 2. Fallback for DSH 0.3.x (client fork accepted origin:'side') and 0.2.x (plain fork + CSS hide).
     if (!this.supportsNativeSideOrigin) {
       return this.ctx.sessions.fork(baseOpts);
     }

@@ -18,6 +18,7 @@ export function createHttpApiHandler(store, options = {}) {
   const discardSideChat = typeof options.discardSideChat === 'function' ? options.discardSideChat : null;
   const promoteSideChat = typeof options.promoteSideChat === 'function' ? options.promoteSideChat : null;
   const sanitizeSideChat = typeof options.sanitizeSideChat === 'function' ? options.sanitizeSideChat : null;
+  const forkSideChat = typeof options.forkSideChat === 'function' ? options.forkSideChat : null;
   const readSessionFile = typeof options.readSessionFile === 'function' ? options.readSessionFile : null;
   const onSettingsUpdated = typeof options.onSettingsUpdated === 'function' ? options.onSettingsUpdated : null;
   return async function handleSideRequest(request) {
@@ -91,6 +92,15 @@ export function createHttpApiHandler(store, options = {}) {
               // Best-effort sanitization; never fail sidechat.link.
             }
           }
+          break;
+        case 'sidechat.fork':
+          if (!forkSideChat) {
+            return jsonResponse(501, {
+              ok: false,
+              error: { code: 'HOST_FORK_UNAVAILABLE', message: 'Host native side-chat fork is unavailable' },
+            });
+          }
+          data = await forkSideChat(payload);
           break;
         case 'sidechat.unlink':
           data = await store.unlinkSideChat(payload.sideSessionId);

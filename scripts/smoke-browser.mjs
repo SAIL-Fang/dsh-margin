@@ -399,9 +399,16 @@ window.__ModuleLoader__ = {
     });
 
     const slotsByName = new Map();
+    // Mirror DSH SlotCore's single-declarer invariant: built-in slots already declared by DSH
+    // (such as conversation.chat.user.before / user-actions) MUST throw if re-declared in children.
+    const alreadyDeclaredSlots = new Set([
+      'conversation.chat.user.before',
+      'conversation.chat.user-actions',
+      'conversation.chat.selection-actions',
+    ]);
     const skillList = [
       { name: 'agent-session-resume', description: 'Resume previous session' },
-      { name: 'code-review', description: 'Review branch diff' },
+      { name: 'code-review', description: 'Review branch diff', modelInvocable: false },
       { name: 'diagnosing-bugs', description: 'Diagnose hard bugs' },
       { name: 'dsh-doc', description: 'DSH documentation' },
       { name: 'frontend-design', description: 'Frontend UI design' },
@@ -432,7 +439,60 @@ window.__ModuleLoader__ = {
         };
       })(),
       get: (key) => {
-        if (key === 'remote.skills') return { list: async () => ({ ok: true, value: { skills: skillList } }) };
+        if (key === 'remote:skills' || key === 'remote.skills') return { list: async () => ({ ok: true, value: { skills: skillList } }) };
+        if (key === 'remote:sessionReferenceResolver' || key === 'remote.sessionReferenceResolver') {
+          return {
+            candidates: async (_sid, q) => {
+              const all = [
+                {
+                  sessionId: 'sess-ref-1',
+                  label: 'CA豁免继承方案',
+                  displayTitle: 'CA豁免继承方案',
+                  mention: '@[CA豁免继承方案](dsh-session:InNlc3MtcmVmLTEi)',
+                  sameWorkspace: true,
+                  createdAt: Date.now() - 120000,
+                },
+                {
+                  sessionId: 'sess-ref-2',
+                  label: 'dsh-precheck 界面优化',
+                  displayTitle: 'dsh-precheck 界面优化',
+                  mention: '@[dsh-precheck 界面优化](dsh-session:InNlc3MtcmVmLTIi)',
+                  sameWorkspace: false,
+                  cwd: '/Users/dev/precheck',
+                  createdAt: Date.now() - 3600000,
+                },
+              ];
+              const items = q ? all.filter((item) => item.label.toLowerCase().includes(q.toLowerCase())) : all;
+              return { ok: true, value: items };
+            },
+          };
+        }
+        if (key === 'remote:fileReferences' || key === 'remote.fileReferences') {
+          return {
+            list: async (_sid, q) => {
+              const all = [
+                { path: 'src', kind: 'directory' },
+                { path: 'package.json', kind: 'file' },
+              ];
+              const items = q ? all.filter((item) => item.path.includes(q)) : all;
+              return { ok: true, value: items };
+            },
+          };
+        }
+        if (key === 'remote:pluginManager' || key === 'remote.pluginManager') {
+          return {
+            listBundles: async () => ({
+              ok: true,
+              value: [
+                {
+                  name: 'dsh-mem0',
+                  installed: true,
+                  meta: { title: { zh: 'Mem0 长期记忆' }, description: { zh: '本地 SQLite 长期记忆' } },
+                },
+              ],
+            }),
+          };
+        }
         if (key === 'conversation') return fakeCtx.conversation;
         return undefined;
       },
@@ -453,6 +513,14 @@ window.__ModuleLoader__ = {
       slots: {
         inject: (_name, fn) => { fn(); return () => {}; },
         register: (meta, comp) => {
+          if (meta && meta.children && typeof meta.children === 'object') {
+            for (const childKey of Object.keys(meta.children)) {
+              if (alreadyDeclaredSlots.has(childKey)) {
+                throw new Error(\`slot "\${childKey}" is already declared\`);
+              }
+              alreadyDeclaredSlots.add(childKey);
+            }
+          }
           const list = slotsByName.get(meta.name) || [];
           list.push({ meta, comp });
           slotsByName.set(meta.name, list);
@@ -491,12 +559,17 @@ window.__ModuleLoader__ = {
     window.__SmokeMount('user-edit', document.getElementById('editor-host'), () =>
       window.__SmokeReact.createElement(UserNode, {
         sessionId: 'sess-smoke',
-        node: { key: 'u1', location: { turn: 1 }, data: { seq: 1, content: [{ type: 'text', text: annotatedMsg }] } },
+        node: { key: 'u1', kind: 'user', location: { turn: 1 }, data: { seq: 1, messageId: 'msg-u1', source: { kind: 'user' }, content: [{ type: 'text', text: annotatedMsg }] } },
         renderFactorySlot: () => window.__SmokeReact.createElement('div', { className: 'native-bubble' }, 'rendered'),
         loadImage: Object.assign(async () => 'blob:x', { peek: () => null }),
         useSession: (sel) => sel({ running: false, removed: false, subagent: null }),
         useChat: (sel) => sel({ timeline: { turnOrder: [1] } }),
       }),
+    );
+
+    assertCheck(
+      'shadowing conversation.chat.node(user) does not re-declare built-in child slots (respects SlotCore single-declarer rule)',
+      Boolean(!userNodeEntry.meta.children || (!userNodeEntry.meta.children['conversation.chat.user.before'] && !userNodeEntry.meta.children['conversation.chat.user-actions'])),
     );
 
     const editBtn = document.querySelector('#editor-host button[aria-label="编辑"]');
@@ -532,6 +605,59 @@ window.__ModuleLoader__ = {
       '/skill popover portals to document.body and flips UPWARD above composer without clipping',
       Boolean(skillPopover && skillPopover.getAttribute('data-placement') === 'top' && popRect && popRect.bottom <= composerRect.top + 2),
       popRect ? \`placement=\${skillPopover.getAttribute('data-placement')} popBottom=\${Math.round(popRect.bottom)} composerTop=\${Math.round(composerRect.top)}\` : 'missing popover',
+    );
+    const userOnlyBadge = skillPopover ? skillPopover.querySelector('.dsh-side-user-skill-badge') : null;
+    assertCheck(
+      '/skill popover marks modelInvocable=false skills with manual-only badge',
+      Boolean(userOnlyBadge && userOnlyBadge.textContent.includes('仅手动触发')),
+      userOnlyBadge ? userOnlyBadge.textContent : 'missing badge',
+    );
+
+    // Trigger '@' session/file lookup in inline edit and verify upward portal, chip creation, and canonical wire serialization!
+    const editorTaRef = document.querySelector('#editor-host textarea.dsh-side-user-editor-textarea');
+    editorTaRef.focus();
+    editorTaRef.value = '帮我结合 @';
+    editorTaRef.setSelectionRange(editorTaRef.value.length, editorTaRef.value.length);
+    editorTaRef.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+
+    const refPopover = document.body.querySelector('[data-dsh-side-ui="edit-reference-popover"]');
+    const refPopRect = refPopover ? refPopover.getBoundingClientRect() : null;
+    const refOptions = refPopover ? refPopover.querySelectorAll('[role="option"]') : [];
+    const refTabs = refPopover ? refPopover.querySelectorAll('[role="tab"]') : [];
+    assertCheck(
+      '@reference popover portals to document.body, flips UPWARD above composer, and lists sessions + files + plugins',
+      Boolean(refPopover && refPopover.getAttribute('data-placement') === 'top' && refPopRect && refPopRect.bottom <= composerRect.top + 2 && refOptions.length === 5 && refTabs.length === 4),
+      refPopRect ? \`placement=\${refPopover.getAttribute('data-placement')} options=\${refOptions.length} tabs=\${refTabs.length}\` : 'missing popover',
+    );
+
+    // Pick the first session candidate ('CA豁免继承方案')
+    refOptions[0]?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const editorTaAfterPick = document.querySelector('#editor-host textarea.dsh-side-user-editor-textarea');
+    const refChips = document.querySelectorAll('#editor-host [data-dsh-side-edit-ref]');
+    assertCheck(
+      'picking @session inserts readable @label in textarea and renders session ref chip above textarea',
+      Boolean(editorTaAfterPick && editorTaAfterPick.value === '帮我结合 @CA豁免继承方案 ' && refChips.length === 1 && refChips[0].textContent.includes('CA豁免继承方案')),
+      \`ta="\${editorTaAfterPick ? editorTaAfterPick.value : ''}" chips=\${refChips.length}\`,
+    );
+
+    // Also type '@mem0' to pick an installed @plugin reference and verify both session + plugin chips coexist!
+    editorTaAfterPick.focus();
+    editorTaAfterPick.value = '帮我结合 @CA豁免继承方案 检查 @mem0';
+    editorTaAfterPick.setSelectionRange(editorTaAfterPick.value.length, editorTaAfterPick.value.length);
+    editorTaAfterPick.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const pluginPop = document.body.querySelector('[data-dsh-side-ui="edit-reference-popover"]');
+    const pluginOpt = pluginPop ? pluginPop.querySelector('[role="option"]') : null;
+    pluginOpt?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const bothChips = document.querySelectorAll('#editor-host [data-dsh-side-edit-ref]');
+    const pluginChip = document.querySelector('#editor-host [data-dsh-side-edit-ref-kind="plugin"]');
+    assertCheck(
+      'picking @plugin inserts readable @label and renders distinct plugin chip alongside session chip',
+      Boolean(bothChips.length === 2 && pluginChip && pluginChip.textContent.includes('Mem0 长期记忆')),
+      \`chips=\${bothChips.length} plugin=\${pluginChip ? pluginChip.textContent : 'none'}\`,
     );
 
     // ---- Test 2: Notes-only message edit shows capsule and empty textarea ----
@@ -816,6 +942,23 @@ window.__ModuleLoader__ = {
       'Inline edit inside side-chat pin card persists and updates displayed comment immediately',
       updatedCardText.includes('侧边已修改评论') && smokeSideAnnotations[0]?.comment === '侧边已修改评论',
       \`stored="\${smokeSideAnnotations[0]?.comment || ''}"\`,
+    );
+
+    // ---- Test 6: Saving edited message with @session reference serializes canonical dsh-session: URI ----
+    const callsBeforeSave = fakeCtx.conversation.__calls.length;
+    const editSaveBtn = document.querySelector('#editor-host .dsh-side-user-editor-actions .dsh-side-btn--primary');
+    editSaveBtn?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const resendCall = fakeCtx.conversation.__calls[callsBeforeSave];
+    assertCheck(
+      'saving edited message serializes @session AND @plugin to canonical wire mentions while preserving notes',
+      Boolean(
+        resendCall
+        && resendCall.text.includes('@[CA豁免继承方案](dsh-session:InNlc3MtcmVmLTEi)')
+        && resendCall.text.includes('@[Mem0 长期记忆](dsh-plugin:dsh-mem0)')
+        && resendCall.text.includes('<!-- dsh-side-notes:start -->')
+      ),
+      resendCall ? resendCall.text.slice(-130) : 'no resend call',
     );
 
     assertCheck('Zero console errors or uncaught exceptions during real-DOM smoke run', smokeErrors.length === 0, smokeErrors.join(' | '));

@@ -3,6 +3,19 @@ import {
   extractEditableNotesBlock,
 } from '../shared/review-formatter.js';
 import { createEditSkillPicker, editSkillKeyAction } from './edit-skill-picker.js';
+import {
+  MAX_EDIT_PLUGIN_REFERENCES,
+  MAX_EDIT_SESSION_REFERENCES,
+  SESSION_DRAG_MIME,
+  allocateSessionRefLabel,
+  createEditReferencePicker,
+  editReferenceHit,
+  editReferenceKeyAction,
+  extractInitialEditSessionRefs,
+  findActiveEditSessionRefs,
+  removeSessionRefFromDraft,
+  serializeEditSessionRefs,
+} from './edit-reference-picker.js';
 
 const ACCEPTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
@@ -76,6 +89,21 @@ function hasFilesInTransfer(transfer) {
     }
   }
   return Boolean(transfer.files && transfer.files.length > 0);
+}
+
+function hasSessionInTransfer(transfer) {
+  if (!transfer || typeof transfer !== 'object') return false;
+  const types = transfer.types;
+  if (types) {
+    if (typeof types.includes === 'function' && types.includes(SESSION_DRAG_MIME)) return true;
+    if (typeof types.contains === 'function' && types.contains(SESSION_DRAG_MIME)) return true;
+    if (typeof types.length === 'number') {
+      for (let i = 0; i < types.length; i += 1) {
+        if (types[i] === SESSION_DRAG_MIME) return true;
+      }
+    }
+  }
+  return false;
 }
 
 function formatAttachmentBytes(bytes) {
@@ -179,20 +207,22 @@ function formatLocaleTemplate(template, vars) {
 
 const SKILL_MENU_MIN_BELOW = 190;
 const SKILL_MENU_MAX_HEIGHT = 240;
+const REF_MENU_MAX_HEIGHT = 300;
 const SKILL_MENU_GAP = 6;
 
-export function computeSkillMenuLayout(editorRect, viewport) {
+export function computeSkillMenuLayout(editorRect, viewport, options = {}) {
   if (!editorRect || !viewport) return null;
   const viewTop = Number.isFinite(viewport.top) ? viewport.top : 56;
   const viewBottom = Number.isFinite(viewport.bottom) ? viewport.bottom : (viewport.height || 768);
   const viewHeight = Number.isFinite(viewport.height) ? viewport.height : 768;
   const viewWidth = Number.isFinite(viewport.width) ? viewport.width : 1024;
+  const heightCap = Number.isFinite(options?.maxHeight) ? options.maxHeight : SKILL_MENU_MAX_HEIGHT;
 
   const spaceBelow = Math.max(0, viewBottom - editorRect.bottom - SKILL_MENU_GAP - 8);
   const spaceAbove = Math.max(0, editorRect.top - viewTop - SKILL_MENU_GAP - 8);
   const placement = spaceBelow < SKILL_MENU_MIN_BELOW && spaceAbove >= spaceBelow ? 'top' : 'bottom';
   const available = placement === 'top' ? spaceAbove : spaceBelow;
-  const maxHeight = Math.min(SKILL_MENU_MAX_HEIGHT, Math.max(96, Math.floor(available)));
+  const maxHeight = Math.min(heightCap, Math.max(96, Math.floor(available)));
   const width = Math.max(220, Math.min(editorRect.width || 420, viewWidth - 24));
   const left = Math.max(12, Math.min(editorRect.left || 12, viewWidth - width - 12));
 
@@ -671,8 +701,122 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       portaledCard);
   }
 
+  function ReferenceKindIcon({ kind, fileKind }) {
+    if (kind === 'session') {
+      return h('svg', {
+        className: 'dsh-side-user-ref-icon',
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.45,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M3 3.4h10a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H6.4L3 14V4.6a1.2 1.2 0 0 1 1.2-1.2Z' }),
+      h('line', { x1: 5.5, y1: 6.4, x2: 10.5, y2: 6.4 }),
+      h('line', { x1: 5.5, y1: 8.9, x2: 8.8, y2: 8.9 }));
+    }
+    if (kind === 'plugin') {
+      return h('svg', {
+        className: 'dsh-side-user-ref-icon',
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.45,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M8 2.2 13 5v6l-5 2.8L3 11V5l5-2.8Z' }),
+      h('path', { d: 'M8 7.8 13 5M8 7.8 3 5M8 7.8v6' }));
+    }
+    if (fileKind === 'directory') {
+      return h('svg', {
+        className: 'dsh-side-user-ref-icon',
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.45,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M2.2 4.2a1 1 0 0 1 1-1h3l1.3 1.4h5.3a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4.2Z' }));
+    }
+    return h('svg', {
+      className: 'dsh-side-user-ref-icon',
+      viewBox: '0 0 16 16',
+      width: 14,
+      height: 14,
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.45,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      'aria-hidden': 'true',
+    },
+    h('path', { d: 'M4 2.2h5.2L12.8 5.8V13a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z' }),
+    h('path', { d: 'M9 2.3V6h3.7' }));
+  }
+
+  function EditableSessionRefsRow({ refs, disabled, onRemove }) {
+    if (!Array.isArray(refs) || refs.length === 0) return null;
+    return h('div', {
+      className: 'dsh-side-edit-refs',
+      'data-dsh-side-ui': 'edit-session-refs',
+      role: 'group',
+      'aria-label': translate('edit.referencedSessions'),
+    }, refs.map((ref) => {
+      const isPlugin = ref.kind === 'plugin' || (Boolean(ref.packageName) && !ref.sessionId);
+      const refId = isPlugin ? (ref.packageName || ref.id) : (ref.sessionId || ref.id);
+      const refKey = `${isPlugin ? 'plugin' : 'session'}:${refId}`;
+      const removeLabel = formatLocaleTemplate(
+        translate(isPlugin ? 'edit.removePluginRef' : 'edit.removeSessionRef'),
+        { name: ref.label },
+      );
+      const tooltip = isPlugin ? `@${ref.label} (${refId})` : `@${ref.label}`;
+      return h('span', {
+        key: refKey,
+        className: `dsh-side-edit-ref-chip${isPlugin ? ' dsh-side-edit-ref-chip--plugin' : ''}`,
+        'data-dsh-side-edit-ref': refId,
+        'data-dsh-side-edit-ref-kind': isPlugin ? 'plugin' : 'session',
+        title: tooltip,
+      },
+      h(ReferenceKindIcon, { kind: isPlugin ? 'plugin' : 'session' }),
+      h('span', { className: 'dsh-side-edit-ref-label' }, ref.label),
+      h('button', {
+        type: 'button',
+        className: 'dsh-side-edit-ref-remove',
+        disabled,
+        title: translate(isPlugin ? 'edit.removePluginRefTooltip' : 'edit.removeSessionRefTooltip'),
+        'aria-label': removeLabel,
+        onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+        onClick: () => onRemove?.(ref),
+      },
+      h('svg', {
+        viewBox: '0 0 12 12',
+        width: 10,
+        height: 10,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        'aria-hidden': 'true',
+      },
+      h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+    }));
+  }
+
   function SkillEditorTextarea({
     sessionId, draft, keptImages, attachments, editNotes, loadImage,
+    sessionRefs, knownSessionRefs, onRememberSessionRef, onRemoveSessionRef, onReportError,
     onRemoveImage, onRemoveAttachment, onAddFiles, onRemoveAllNotes, onRemoveNote, onUpdateNoteComment,
     onChange, onCancel, onSave, disabled, canSave, error,
     diskChanges, notifyLlm, onToggleNotify,
@@ -682,25 +826,50 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const fileInputRef = React.useRef(null);
     const listRef = React.useRef(null);
     const pickerRef = React.useRef(null);
+    const refPickerRef = React.useRef(null);
     const dragDepthRef = React.useRef(0);
     const composing = React.useRef(false);
     const lastSelection = React.useRef(null);
     const pendingCaret = React.useRef(null);
     const [menu, setMenu] = React.useState({ status: 'closed', items: [], index: 0 });
-    const [dragActive, setDragActive] = React.useState(false);
+    const [refMenu, setRefMenu] = React.useState({
+      status: 'closed',
+      trigger: '@',
+      filter: 'all',
+      query: '',
+      quoted: false,
+      items: [],
+      allItems: [],
+      counts: { all: 0, sessions: 0, files: 0, plugins: 0 },
+      index: 0,
+      loading: false,
+    });
+    const [dragMode, setDragMode] = React.useState('');
     const [menuLayout, setMenuLayout] = React.useState(null);
     const listId = `dsh-side-edit-skills-${React.useId()}`;
+    const refListId = `${listId}-refs`;
     const hintId = `${listId}-hint`;
-    const hasOptions = menu.status === 'ready' && menu.items.length > 0;
-    const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
+    const hasSkillOptions = menu.status === 'ready' && menu.items.length > 0;
+    const skillStatusKey = menu.status === 'loading' ? 'edit.skillLoading'
       : menu.status === 'error' ? 'edit.skillError'
-        : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
-    const menuOpen = hasOptions || Boolean(statusKey);
+        : menu.status === 'ready' && !hasSkillOptions ? 'edit.skillEmpty' : null;
+    const skillMenuOpen = hasSkillOptions || Boolean(skillStatusKey);
+
+    const hasRefOptions = refMenu.status !== 'closed' && Array.isArray(refMenu.items) && refMenu.items.length > 0;
+    const refStatusKey = refMenu.status === 'loading' && !hasRefOptions ? 'edit.refLoading'
+      : refMenu.status === 'error' ? 'edit.refError'
+        : refMenu.status === 'ready' && !hasRefOptions ? 'edit.refEmpty' : null;
+    const refMenuOpen = refMenu.status !== 'closed' && (hasRefOptions || Boolean(refStatusKey));
+    const activeTrigger = refMenuOpen ? '@' : (skillMenuOpen ? '/' : null);
+    const menuOpen = Boolean(activeTrigger);
+    const dragActive = Boolean(dragMode);
 
     const attachmentList = Array.isArray(attachments)
       ? attachments
       : (Array.isArray(keptImages) ? keptImages.map((item) => ({ ...item, kind: 'image', source: 'existing' })) : []);
     const removeAttachment = onRemoveAttachment || onRemoveImage;
+    const activeSessionRefList = Array.isArray(sessionRefs) ? sessionRefs : [];
+    const knownSessionRefList = Array.isArray(knownSessionRefs) ? knownSessionRefs : activeSessionRefList;
 
     function placeCaret(el, caret) {
       // Focus/selection changes made by the editor itself must not open suggestions.
@@ -711,33 +880,54 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
 
     React.useLayoutEffect(() => {
       const picker = createEditSkillPicker(ctx, sessionId, setMenu);
+      const refPicker = createEditReferencePicker(ctx, sessionId, setRefMenu, {
+        translate,
+        isHiddenSideChat: (sid) => controller.isKnownSideChat(sid),
+      });
       pickerRef.current = picker;
+      refPickerRef.current = refPicker;
       const el = textareaRef.current;
       placeCaret(el, el.value.length);
       return () => {
         picker.dispose();
         pickerRef.current = null;
+        refPicker.dispose();
+        refPickerRef.current = null;
       };
     }, [sessionId]);
 
     React.useLayoutEffect(() => {
       // Wait for React to commit the picked text before restoring its insertion point.
       if (pendingCaret.current !== null) {
-        placeCaret(textareaRef.current, pendingCaret.current);
+        const req = typeof pendingCaret.current === 'number'
+          ? { caret: pendingCaret.current, retrack: false }
+          : pendingCaret.current;
         pendingCaret.current = null;
+        const el = textareaRef.current;
+        if (el) {
+          if (req.retrack) {
+            lastSelection.current = null;
+            el.focus({ preventScroll: true });
+            el.setSelectionRange(req.caret, req.caret);
+            trackSelection(el);
+          } else {
+            placeCaret(el, req.caret);
+          }
+        }
       }
-    }, [draft, menu.status]);
+    }, [draft, menu.status, refMenu.status]);
 
     React.useLayoutEffect(() => {
       const list = listRef.current;
-      const row = list?.children[menu.index];
+      if (!list) return;
+      const row = list.querySelector('[aria-selected="true"]') || list.children[activeTrigger === '@' ? refMenu.index : menu.index];
       if (!row) return;
       // Scroll only this list, never the conversation containing it.
       const top = row.offsetTop;
       const bottom = top + row.offsetHeight;
       if (top < list.scrollTop) list.scrollTop = top;
       else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
-    }, [menu.items, menu.index]);
+    }, [activeTrigger, menu.items, menu.index, refMenu.items, refMenu.index]);
 
     React.useLayoutEffect(() => {
       if (!menuOpen) {
@@ -749,7 +939,11 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         if (!el || typeof el.getBoundingClientRect !== 'function') return;
         const rect = el.getBoundingClientRect();
         const viewport = measureSkillMenuViewport(el);
-        setMenuLayout(computeSkillMenuLayout(rect, viewport));
+        setMenuLayout(computeSkillMenuLayout(
+          rect,
+          viewport,
+          activeTrigger === '@' ? { maxHeight: REF_MENU_MAX_HEIGHT } : undefined,
+        ));
       };
       measure();
       if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
@@ -759,13 +953,20 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         window.removeEventListener('resize', measure);
         document.removeEventListener('scroll', measure, true);
       };
-    }, [menuOpen, draft, menu.items.length]);
+    }, [menuOpen, activeTrigger, draft, menu.items.length, refMenu.items.length, refMenu.filter]);
+
     function trackSelection(el) {
       if (disabled || composing.current || !el.matches(':focus')) return;
       const { value: text, selectionStart: start, selectionEnd: end } = el;
       const last = lastSelection.current;
       if (last && last.text === text && last.start === start && last.end === end) return;
       lastSelection.current = { text, start, end };
+      if (editReferenceHit(text, start, end)) {
+        pickerRef.current?.dismiss();
+        refPickerRef.current?.track(text, start, end);
+        return;
+      }
+      refPickerRef.current?.track(text, start, end);
       pickerRef.current?.track(text, start, end);
     }
 
@@ -774,19 +975,112 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       if (!el || disabled || composing.current) return false;
       const result = pickerRef.current?.pick(index, el.value, el.selectionStart, el.selectionEnd);
       if (!result) return false;
-      pendingCaret.current = result.caret;
+      pendingCaret.current = { caret: result.caret, retrack: false };
       onChange(result.text);
       return true;
+    }
+
+    function pickReference(index, action = 'pick') {
+      const el = textareaRef.current;
+      if (!el || disabled || composing.current) return false;
+      const result = refPickerRef.current?.pick(index, el.value, el.selectionStart, el.selectionEnd, {
+        action,
+        activeRefs: activeSessionRefList,
+        knownRefs: knownSessionRefList,
+      });
+      if (!result) return false;
+      if (result.kind === 'limit-exceeded') {
+        const key = result.refKind === 'plugin' ? 'edit.refPluginLimitError' : 'edit.refLimitError';
+        onReportError?.(formatLocaleTemplate(translate(key), { max: result.max }));
+        return true;
+      }
+      if ((result.kind === 'session' || result.kind === 'plugin') && result.ref) {
+        onRememberSessionRef?.(result.ref);
+      }
+      pendingCaret.current = {
+        caret: result.caret,
+        retrack: result.kind === 'drill',
+      };
+      onChange(result.text);
+      return true;
+    }
+
+    function insertDroppedSession(draggedId) {
+      if (!draggedId || disabled) return;
+      if (draggedId === sessionId) {
+        onReportError?.(translate('edit.refSelfError'));
+        return;
+      }
+      const activeSessions = activeSessionRefList.filter((ref) => ref && ref.kind !== 'plugin' && !ref.packageName);
+      const alreadyActive = activeSessions.some((ref) => ref.sessionId === draggedId);
+      if (!alreadyActive && activeSessions.length >= MAX_EDIT_SESSION_REFERENCES) {
+        onReportError?.(formatLocaleTemplate(translate('edit.refLimitError'), { max: MAX_EDIT_SESSION_REFERENCES }));
+        return;
+      }
+      const summary = ctx?.sessions?.list?.getSnapshot?.()?.byId?.[draggedId];
+      const ref = allocateSessionRefLabel(knownSessionRefList, draggedId, summary?.title || draggedId);
+      onRememberSessionRef?.(ref);
+      const el = textareaRef.current;
+      const text = el ? el.value : draft;
+      const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+      const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+      const token = `${leadingSpace}@${ref.label}`;
+      const suffix = after.startsWith(' ') ? after : ` ${after}`;
+      pendingCaret.current = { caret: before.length + token.length + 1, retrack: false };
+      onChange(before + token + suffix);
+    }
+
+    function triggerReferencePickerFromToolbar() {
+      if (disabled) return;
+      const el = textareaRef.current;
+      if (!el) return;
+      const text = el.value;
+      const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+      const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+      if (editReferenceHit(text, start, end)) {
+        lastSelection.current = null;
+        el.focus({ preventScroll: true });
+        trackSelection(el);
+        return;
+      }
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+      const insertion = `${leadingSpace}@`;
+      const nextText = before + insertion + after;
+      const nextCaret = before.length + insertion.length;
+      pendingCaret.current = { caret: nextCaret, retrack: true };
+      onChange(nextText);
     }
 
     function save() {
       if (disabled || composing.current || !canSave) return;
       pickerRef.current?.dismiss();
+      refPickerRef.current?.dismiss();
       void onSave();
     }
 
     function handleKeyDown(e) {
       if (disabled) return;
+      if (refMenu.status !== 'closed') {
+        switch (editReferenceKeyAction(e, refMenu, composing.current)) {
+          case 'save': save(); break;
+          case 'cancel': onCancel(); break;
+          case 'dismiss': refPickerRef.current?.dismiss(); break;
+          case 'previous': refPickerRef.current?.move(-1); break;
+          case 'next': refPickerRef.current?.move(1); break;
+          case 'drill': if (!pickReference(refMenu.index, 'drill')) return; break;
+          case 'pick': if (!pickReference(refMenu.index, 'pick')) return; break;
+          case 'wait': break;
+          default: return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       switch (editSkillKeyAction(e, menu, composing.current)) {
         case 'save': save(); break;
         case 'cancel': onCancel(); break;
@@ -811,16 +1105,20 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     }
 
     function handleDragEnter(e) {
-      if (disabled || typeof onAddFiles !== 'function') return;
-      if (!hasFilesInTransfer(e.dataTransfer)) return;
+      if (disabled) return;
+      const isSession = hasSessionInTransfer(e.dataTransfer);
+      const isFiles = typeof onAddFiles === 'function' && hasFilesInTransfer(e.dataTransfer);
+      if (!isSession && !isFiles) return;
       e.preventDefault();
       dragDepthRef.current += 1;
-      setDragActive(true);
+      setDragMode(isSession ? 'session' : 'files');
     }
 
     function handleDragOver(e) {
-      if (disabled || typeof onAddFiles !== 'function') return;
-      if (!hasFilesInTransfer(e.dataTransfer)) return;
+      if (disabled) return;
+      const isSession = hasSessionInTransfer(e.dataTransfer);
+      const isFiles = typeof onAddFiles === 'function' && hasFilesInTransfer(e.dataTransfer);
+      if (!isSession && !isFiles) return;
       e.preventDefault();
       if (e.dataTransfer) {
         try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
@@ -832,14 +1130,24 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       e.preventDefault();
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
       if (dragDepthRef.current === 0) {
-        setDragActive(false);
+        setDragMode('');
       }
     }
 
     function handleDrop(e) {
       dragDepthRef.current = 0;
-      setDragActive(false);
-      if (disabled || typeof onAddFiles !== 'function') return;
+      setDragMode('');
+      if (disabled) return;
+      const draggedSessionId = typeof e.dataTransfer?.getData === 'function'
+        ? e.dataTransfer.getData(SESSION_DRAG_MIME)
+        : '';
+      if (draggedSessionId) {
+        e.preventDefault();
+        e.stopPropagation();
+        insertDroppedSession(draggedSessionId);
+        return;
+      }
+      if (typeof onAddFiles !== 'function') return;
       const { files, skippedDirectories } = extractFilesFromDataTransfer(e.dataTransfer);
       if (files.length === 0 && skippedDirectories === 0) return;
       e.preventDefault();
@@ -858,49 +1166,170 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       textareaRef.current?.focus({ preventScroll: true });
     }
 
-    const skillPopoverContent = menuOpen
-      ? h('div', {
-        className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
-        'data-dsh-side-ui': 'edit-skill-popover',
-        'data-placement': menuLayout?.placement || 'bottom',
-        style: menuLayout
-          ? {
-            position: 'fixed',
-            left: `${menuLayout.left}px`,
-            width: `${menuLayout.width}px`,
-            ...(menuLayout.placement === 'top'
-              ? { bottom: `${menuLayout.bottom}px` }
-              : { top: `${menuLayout.top}px` }),
-          }
-          : undefined,
-      },
-      statusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(statusKey)) : null,
-      hasOptions ? h('div', {
-        ref: listRef,
-        id: listId,
-        className: 'dsh-side-user-skill-list',
-        style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
-        role: 'listbox',
-        'aria-label': translate('edit.skillList'),
-      }, menu.items.map((item, index) => h('div', {
-        key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
-        role: 'option', 'aria-selected': index === menu.index,
-        onMouseMove: () => { if (index !== menu.index) pickerRef.current?.highlight(index); },
-        // Keep the textarea's focus and live selection through the ensuing click.
-        onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
-        onClick: () => pick(index),
-      }, `/${item.name}`, item.description ? h('span', {
-        className: 'dsh-side-user-skill-description', title: item.description,
-      }, item.description) : null))) : null)
-      : null;
+    const popoverStyle = menuLayout
+      ? {
+        position: 'fixed',
+        left: `${menuLayout.left}px`,
+        width: `${menuLayout.width}px`,
+        ...(menuLayout.placement === 'top'
+          ? { bottom: `${menuLayout.bottom}px` }
+          : { top: `${menuLayout.top}px` }),
+      }
+      : undefined;
 
-    const renderedSkillPopover = skillPopoverContent
+    const refCounts = refMenu.counts || { all: 0, sessions: 0, files: 0, plugins: 0 };
+    const showRefTabs = !refMenu.quoted && (refCounts.sessions > 0 || refCounts.files > 0 || refCounts.plugins > 0);
+    const refListMaxHeight = menuLayout
+      ? Math.max(88, menuLayout.maxHeight - (showRefTabs ? 34 : 0))
+      : undefined;
+    const refTabs = [
+      { key: 'all', label: translate('edit.refTabAll'), count: refCounts.all },
+      { key: 'sessions', label: translate('edit.refTabSessions'), count: refCounts.sessions },
+      { key: 'files', label: translate('edit.refTabFiles'), count: refCounts.files },
+      ...(refCounts.plugins > 0 || refMenu.filter === 'plugins'
+        ? [{ key: 'plugins', label: translate('edit.refTabPlugins'), count: refCounts.plugins }]
+        : []),
+    ];
+
+    const popoverContent = activeTrigger === '@'
+      ? h('div', {
+        className: `dsh-side-user-skill-popover dsh-side-user-ref-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+        'data-dsh-side-ui': 'edit-reference-popover',
+        'data-placement': menuLayout?.placement || 'bottom',
+        style: popoverStyle,
+      },
+      showRefTabs
+        ? h('div', { className: 'dsh-side-user-ref-tabs', role: 'tablist', 'aria-label': translate('edit.refList') },
+          refTabs.map((tab) => h('button', {
+            key: tab.key,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': refMenu.filter === tab.key,
+            className: `dsh-side-user-ref-tab${refMenu.filter === tab.key ? ' dsh-side-user-ref-tab--active' : ''}`,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => refPickerRef.current?.setFilter(tab.key),
+          },
+          h('span', null, tab.label),
+          h('span', { className: 'dsh-side-user-ref-tab-count' }, String(tab.count)))))
+        : null,
+      refStatusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(refStatusKey)) : null,
+      hasRefOptions
+        ? h('div', {
+          ref: listRef,
+          id: refListId,
+          className: 'dsh-side-user-skill-list dsh-side-user-ref-list',
+          style: refListMaxHeight ? { maxHeight: `${refListMaxHeight}px` } : undefined,
+          role: 'listbox',
+          'aria-label': translate('edit.refList'),
+        }, refMenu.items.map((item, index) => {
+          const prev = index > 0 ? refMenu.items[index - 1] : null;
+          const showSection = refMenu.filter === 'all' && item.sectionLabel && item.section !== prev?.section;
+          const selected = index === refMenu.index;
+          return h(React.Fragment, { key: item.key },
+            showSection
+              ? h('div', { className: 'dsh-side-user-ref-section', role: 'presentation' }, item.sectionLabel)
+              : null,
+            h('div', {
+              id: `${refListId}-${index}`,
+              'data-option-index': String(index),
+              className: 'dsh-side-user-skill-option dsh-side-user-ref-option',
+              role: 'option',
+              'aria-selected': selected,
+              onMouseMove: () => { if (!selected) refPickerRef.current?.highlight(index); },
+              onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+              onClick: () => pickReference(index, 'pick'),
+            },
+            h(ReferenceKindIcon, { kind: item.kind, fileKind: item.fileKind }),
+            h('span', { className: 'dsh-side-user-ref-name', title: item.name }, item.name),
+            item.alias
+              ? h('span', { className: 'dsh-side-user-ref-alias', title: item.alias }, item.alias)
+              : null,
+            item.description
+              ? h('span', { className: 'dsh-side-user-ref-meta', title: item.description }, item.description)
+              : null,
+            item.drill
+              ? h('span', { className: 'dsh-side-user-ref-drill-wrap' },
+                h('kbd', { className: 'dsh-side-user-ref-drill-key', 'aria-hidden': 'true' }, 'Tab'),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-side-user-ref-drill-btn',
+                  title: translate('edit.refDrillTooltip'),
+                  'aria-label': translate('edit.refDrillTooltip'),
+                  onPointerDown: (e) => {
+                    if (e.button === 0) e.preventDefault();
+                    e.stopPropagation();
+                  },
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    pickReference(index, 'drill');
+                  },
+                },
+                h('svg', {
+                  viewBox: '0 0 12 12',
+                  width: 11,
+                  height: 11,
+                  fill: 'none',
+                  stroke: 'currentColor',
+                  strokeWidth: 1.6,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                  'aria-hidden': 'true',
+                },
+                h('path', { d: 'M4.5 2.5 8 6l-3.5 3.5' }))))
+              : null));
+        }))
+        : null)
+      : (activeTrigger === '/'
+        ? h('div', {
+          className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+          'data-dsh-side-ui': 'edit-skill-popover',
+          'data-placement': menuLayout?.placement || 'bottom',
+          style: popoverStyle,
+        },
+        skillStatusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(skillStatusKey)) : null,
+        hasSkillOptions ? h('div', {
+          ref: listRef,
+          id: listId,
+          className: 'dsh-side-user-skill-list',
+          style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
+          role: 'listbox',
+          'aria-label': translate('edit.skillList'),
+        }, menu.items.map((item, index) => {
+          const isUserOnly = item.modelInvocable === false;
+          const descText = isUserOnly
+            ? (item.description ? `${translate('edit.skillUserOnly')} · ${item.description}` : translate('edit.skillUserOnly'))
+            : (item.description || '');
+          return h('div', {
+            key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
+            role: 'option', 'aria-selected': index === menu.index,
+            onMouseMove: () => { if (index !== menu.index) pickerRef.current?.highlight(index); },
+            // Keep the textarea's focus and live selection through the ensuing click.
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => pick(index),
+          },
+          h('div', { className: 'dsh-side-user-skill-head' },
+            h('span', null, `/${item.name}`),
+            isUserOnly ? h('span', { className: 'dsh-side-user-skill-badge' }, translate('edit.skillUserOnly')) : null),
+          item.description
+            ? h('span', { className: 'dsh-side-user-skill-description', title: descText }, item.description)
+            : null);
+        })) : null)
+        : null);
+
+    const renderedPopover = popoverContent
       && menuLayout
       && ReactDOM
       && typeof ReactDOM.createPortal === 'function'
       && typeof document !== 'undefined'
-      ? ReactDOM.createPortal(skillPopoverContent, document.body)
-      : skillPopoverContent;
+      ? ReactDOM.createPortal(popoverContent, document.body)
+      : popoverContent;
+
+    const activeControlsId = activeTrigger === '@'
+      ? (hasRefOptions ? refListId : undefined)
+      : (hasSkillOptions ? listId : undefined);
+    const activeDescendantId = activeTrigger === '@'
+      ? (hasRefOptions ? `${refListId}-${refMenu.index}` : undefined)
+      : (hasSkillOptions ? `${listId}-${menu.index}` : undefined);
 
     return h('div', {
       ref: editorRef,
@@ -921,7 +1350,8 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       onChange: handleFileInputChange,
     }),
     dragActive
-      ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' }, translate('edit.dropHint'))
+      ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' },
+        translate(dragMode === 'session' ? 'edit.dropSessionHint' : 'edit.dropHint'))
       : null,
     editNotes && Array.isArray(editNotes.items) && editNotes.items.length > 0
       ? h(EditableNotesCapsule, {
@@ -932,6 +1362,11 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         onUpdateComment: onUpdateNoteComment,
       })
       : null,
+    h(EditableSessionRefsRow, {
+      refs: activeSessionRefList,
+      disabled,
+      onRemove: onRemoveSessionRef,
+    }),
     attachmentList.length > 0
       ? h('div', {
         className: 'dsh-side-edit-images',
@@ -964,8 +1399,8 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       'aria-label': translate('edit.messageLabel'),
       'aria-autocomplete': 'list',
       'aria-haspopup': 'listbox',
-      'aria-controls': hasOptions ? listId : undefined,
-      'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
+      'aria-controls': activeControlsId,
+      'aria-activedescendant': activeDescendantId,
       'aria-describedby': hintId,
       onChange: (e) => {
         onChange(e.currentTarget.value);
@@ -975,12 +1410,16 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       onCompositionStart: () => {
         composing.current = true;
         pickerRef.current?.dismiss();
+        refPickerRef.current?.dismiss();
       },
       onCompositionEnd: (e) => {
         composing.current = false;
         trackSelection(e.currentTarget);
       },
-      onBlur: () => pickerRef.current?.dismiss(),
+      onBlur: () => {
+        pickerRef.current?.dismiss();
+        refPickerRef.current?.dismiss();
+      },
       onKeyDown: handleKeyDown,
     }),
     error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
@@ -1016,6 +1455,17 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         },
         h('path', { d: 'M13.2 7.4 7.9 12.7a3.4 3.4 0 0 1-4.8-4.8l5.7-5.7a2.2 2.2 0 1 1 3.1 3.1L6.2 11a1 1 0 0 1-1.4-1.4l4.9-4.9' })),
         h('span', null, translate('edit.addAttachment'))),
+        h('button', {
+          type: 'button',
+          className: 'dsh-side-edit-attach-btn',
+          disabled,
+          title: translate('edit.addReferenceTooltip'),
+          'aria-label': translate('edit.addReferenceTooltip'),
+          onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+          onClick: triggerReferencePickerFromToolbar,
+        },
+        h('span', { className: 'dsh-side-edit-at-glyph', 'aria-hidden': 'true' }, '@'),
+        h('span', null, translate('edit.addReference'))),
         h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint'))),
       h('div', { className: 'dsh-side-user-editor-actions' },
         h('button', {
@@ -1025,7 +1475,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
           disabled: disabled || !canSave, onClick: save,
         }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
-    renderedSkillPopover);
+    renderedPopover);
   }
 
   return React.memo(function EditableUserMessageNodeView({
@@ -1056,6 +1506,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const [draft, setDraft] = React.useState('');
     const [editNotes, setEditNotes] = React.useState(null);
     const [editAttachments, setEditAttachments] = React.useState([]);
+    const [knownSessionRefs, setKnownSessionRefs] = React.useState([]);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [copied, setCopied] = React.useState(false);
@@ -1127,6 +1578,10 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       ...(data.referenceLabels === undefined ? {} : { sessionLabels: data.referenceLabels }),
       ...(data.skillNames === undefined ? {} : { skillNames: data.skillNames }),
     }), [data.referenceLabels, data.skillNames]);
+    const activeSessionRefs = React.useMemo(
+      () => findActiveEditSessionRefs(draft, knownSessionRefs, sessionId),
+      [draft, knownSessionRefs, sessionId],
+    );
 
     const startEditing = () => {
       if (running) {
@@ -1136,8 +1591,11 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       revokeAllObjectUrls();
       const raw = parts.text || '';
       const extracted = extractEditableNotesBlock(raw);
+      const targetSeq = typeof data.seq === 'number' ? data.seq : (typeof node?.anchorSeq === 'number' ? node.anchorSeq : undefined);
+      const restoredRefs = extractInitialEditSessionRefs(ctx, sessionId, targetSeq, extracted.bodyText, data.referenceLabels);
       setEditNotes(extracted.notes);
-      setDraft(extracted.bodyText);
+      setKnownSessionRefs(restoredRefs.refs);
+      setDraft(restoredRefs.text);
       setEditAttachments(initialAttachments);
       setError('');
       setDiskChanges(null);
@@ -1151,6 +1609,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
       setEditing(false);
       setEditNotes(null);
       setEditAttachments([]);
+      setKnownSessionRefs([]);
       setDiskChanges(null);
       setError('');
     };
@@ -1183,6 +1642,28 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
     const handleRemoveAttachment = (itemKey) => {
       revokeObjectUrlForKey(itemKey);
       setEditAttachments((prev) => prev.filter((item) => item.key !== itemKey));
+      if (error) setError('');
+    };
+
+    const handleRememberSessionRef = (ref) => {
+      if (!ref) return;
+      const refKind = ref.kind === 'plugin' || (Boolean(ref.packageName) && !ref.sessionId) ? 'plugin' : 'session';
+      const refId = refKind === 'plugin' ? (ref.packageName || ref.id) : (ref.sessionId || ref.id);
+      if (!refId) return;
+      const refKey = `${refKind}:${refId}`;
+      setKnownSessionRefs((prev) => {
+        const keyOf = (item) => {
+          if (!item) return '';
+          const k = item.kind === 'plugin' || (Boolean(item.packageName) && !item.sessionId) ? 'plugin' : 'session';
+          return `${k}:${k === 'plugin' ? (item.packageName || item.id) : (item.sessionId || item.id)}`;
+        };
+        if (prev.some((item) => keyOf(item) === refKey && item.label === ref.label)) return prev;
+        return [...prev.filter((item) => keyOf(item) !== refKey), ref];
+      });
+    };
+
+    const handleRemoveSessionRef = (ref) => {
+      setDraft((prev) => removeSessionRefFromDraft(prev, ref));
       if (error) setError('');
     };
 
@@ -1235,7 +1716,16 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
 
     const handleSaveAndSend = async () => {
       if (busy) return;
-      const combined = combineEditableNotesAndDraft(editNotes, draft);
+      const serialized = serializeEditSessionRefs(draft, knownSessionRefs, sessionId);
+      if (serialized.referencedSessionIds.length > MAX_EDIT_SESSION_REFERENCES) {
+        setError(formatLocaleTemplate(translate('edit.refLimitError'), { max: MAX_EDIT_SESSION_REFERENCES }));
+        return;
+      }
+      if (Array.isArray(serialized.referencedPluginPackages) && serialized.referencedPluginPackages.length > MAX_EDIT_PLUGIN_REFERENCES) {
+        setError(formatLocaleTemplate(translate('edit.refPluginLimitError'), { max: MAX_EDIT_PLUGIN_REFERENCES }));
+        return;
+      }
+      const combined = combineEditableNotesAndDraft(editNotes, serialized.text);
       if (!combined.trim() && editAttachments.length === 0) return;
       if (running) {
         setError(translate('edit.busyError'));
@@ -1275,6 +1765,7 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
         setEditing(false);
         setEditNotes(null);
         setEditAttachments([]);
+        setKnownSessionRefs([]);
         setDiskChanges(null);
       } catch (err) {
         if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -1310,6 +1801,11 @@ export function createEditableUserMessageNodeView(React, { ctx, controller, tran
           keptImages: keptImageItems,
           attachments: editAttachments,
           editNotes,
+          sessionRefs: activeSessionRefs,
+          knownSessionRefs,
+          onRememberSessionRef: handleRememberSessionRef,
+          onRemoveSessionRef: handleRemoveSessionRef,
+          onReportError: setError,
           loadImage,
           error,
           disabled: busy,

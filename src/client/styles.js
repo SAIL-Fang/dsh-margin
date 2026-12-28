@@ -1287,6 +1287,86 @@ export const DSH_SIDE_STYLES = `
   cursor: default;
 }
 
+.dsh-side-edit-at-glyph {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.dsh-side-edit-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dsh-side-edit-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 280px;
+  height: 28px;
+  padding: 0 5px 0 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 32%, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24)));
+  background: var(--dsw-alias-state-business-tertiary, color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 11%, transparent));
+  color: var(--dsw-alias-state-business-primary, #4176e6);
+  font-size: 12px;
+  font-weight: 500;
+  box-sizing: border-box;
+}
+
+.dsh-side-edit-ref-chip .dsh-side-user-ref-icon {
+  color: currentColor;
+  opacity: 0.9;
+}
+
+.dsh-side-edit-ref-chip--plugin {
+  border-color: color-mix(in srgb, #8b5cf6 36%, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24)));
+  background: color-mix(in srgb, #8b5cf6 12%, transparent);
+  color: #6d28d9;
+}
+
+body[data-ds-dark-theme] .dsh-side-edit-ref-chip--plugin {
+  border-color: color-mix(in srgb, #a78bfa 40%, var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14)));
+  background: color-mix(in srgb, #a78bfa 16%, transparent);
+  color: #c4b5fd;
+}
+
+.dsh-side-edit-ref-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-side-edit-ref-remove {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: background-color 110ms ease, opacity 110ms ease, color 110ms ease;
+}
+
+.dsh-side-edit-ref-remove:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--dsw-alias-interactive-bg-hover-danger, rgba(239, 68, 68, 0.14));
+  color: var(--dsw-alias-state-error-primary, #ef4444);
+}
+
+.dsh-side-edit-ref-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .dsh-side-edit-images {
   display: flex;
   flex-wrap: wrap;
@@ -1549,6 +1629,171 @@ export const DSH_SIDE_STYLES = `
   color: var(--dsw-alias-label-secondary, inherit);
   font-size: 12px;
   font-weight: 400;
+}
+
+.dsh-side-user-skill-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dsh-side-user-skill-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.14));
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.dsh-side-user-ref-popover .dsh-side-user-ref-list {
+  max-height: min(300px, 42vh);
+}
+
+.dsh-side-user-ref-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
+}
+
+.dsh-side-user-ref-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.dsh-side-user-ref-tab:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+.dsh-side-user-ref-tab--active {
+  background: var(--dsw-alias-state-business-subtle, var(--dsw-alias-interactive-bg-hover, rgba(65, 118, 230, 0.16)));
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+}
+
+.dsh-side-user-ref-tab-count {
+  font-size: 10.5px;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-weight: 500;
+}
+
+.dsh-side-user-ref-section {
+  padding: 5px 8px 2px;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  user-select: none;
+}
+
+.dsh-side-user-ref-section:not(:first-child) {
+  margin-top: 3px;
+}
+
+.dsh-side-user-ref-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 5px 8px;
+  overflow-wrap: normal;
+}
+
+.dsh-side-user-ref-icon {
+  flex: none;
+  color: var(--dsw-alias-menu-icon, var(--dsw-alias-label-secondary, inherit));
+}
+
+.dsh-side-user-ref-name {
+  flex: 0 1 auto;
+  max-width: 56%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-side-user-ref-alias {
+  flex: 0 1 auto;
+  max-width: 24%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.dsh-side-user-ref-meta {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.dsh-side-user-ref-drill-wrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.dsh-side-user-ref-drill-key {
+  display: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.16));
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.dsh-side-user-ref-option[aria-selected='true'] .dsh-side-user-ref-drill-key {
+  display: inline-flex;
+}
+
+.dsh-side-user-ref-drill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  cursor: pointer;
+}
+
+.dsh-side-user-ref-drill-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.18));
+  color: var(--dsw-alias-label-primary, inherit);
 }
 
 /* Cmd+F / Ctrl+F in-session find bar */

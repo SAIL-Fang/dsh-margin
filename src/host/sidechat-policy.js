@@ -1,3 +1,5 @@
+import { SideStoreError } from './side-store.js';
+
 export const SIDECHAT_POLICY_SECTION_NAME = 'dsh-margin:sidechat-policy';
 
 export const SIDECHAT_POLICY_TEXT = [
@@ -204,4 +206,71 @@ export async function sanitizeSideChatSession(ctx, sideSessionId) {
     || result.cleared.plan
     || result.cleared.goal;
   return result;
+}
+
+/**
+ * Fork a native `origin: 'side'` child session on DSH 0.4.0+ via Host `sessionController.forkSession`.
+ * DSH 0.4.0 removed `origin` from the Client `sessions.fork` RPC and moved custom fork metadata
+ * to this Host-side API, so calling it here writes durable `origin: 'side'` + `parentSession` into
+ * the session header and lets DSH's workspace tree hide the side chat natively even if this plugin
+ * is later disabled or uninstalled.
+ */
+export async function forkSideChatSession(ctx, input = {}) {
+  const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+  if (!sessionId) {
+    throw new SideStoreError('INVALID_SESSION_ID', 'sessionId is required', 400);
+  }
+  const sessionController = resolveService(ctx, 'sessionController');
+  if (!sessionController || typeof sessionController.forkSession !== 'function') {
+    throw new SideStoreError('HOST_FORK_UNAVAILABLE', 'Host sessionController.forkSession is unavailable', 501);
+  }
+
+  const cut = typeof input.atSeq === 'number' && Number.isSafeInteger(input.atSeq) && input.atSeq >= 0
+    ? { kind: 'exact', seq: input.atSeq }
+    : { kind: 'latest-completed-turn' };
+
+  let resolvedParentId = sessionId;
+  try {
+    const result = await sessionController.forkSession(sessionId, (source) => {
+      const header = source?.header;
+      if (header?.origin === 'side' && typeof header.parentSession === 'string' && header.parentSession) {
+        resolvedParentId = header.parentSession;
+      }
+      return {
+        cut,
+        meta: {
+          origin: 'side',
+          parentSession: resolvedParentId,
+        },
+      };
+    });
+    if (!result || typeof result.sessionId !== 'string' || !result.sessionId) {
+      throw new SideStoreError('FORK_FAILED', 'Host forkSession returned no sessionId', 500);
+    }
+    return {
+      sessionId: result.sessionId,
+      origin: 'side',
+      parentSessionId: resolvedParentId,
+      workspaceAttached: true,
+    };
+  } catch (err) {
+    if (err instanceof SideStoreError) throw err;
+    const code = String(err?.code || '');
+    const msg = String(err?.message || err || '');
+    if (code === 'session/workspace-attach-failed' && typeof err?.details?.sessionId === 'string' && err.details.sessionId) {
+      return {
+        sessionId: err.details.sessionId,
+        origin: 'side',
+        parentSessionId: resolvedParentId,
+        workspaceAttached: false,
+      };
+    }
+    if (code === 'session/fork-unavailable' || msg.includes('fork-unavailable') || msg.includes('no completed turn')) {
+      throw new SideStoreError('FORK_UNAVAILABLE', msg || 'fork-unavailable', 409);
+    }
+    if (code === 'session/not-found') {
+      throw new SideStoreError('SESSION_NOT_FOUND', msg || 'Session not found', 404);
+    }
+    throw new SideStoreError('FORK_FAILED', msg || 'Failed to fork side session', 500);
+  }
 }

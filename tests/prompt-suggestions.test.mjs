@@ -11,8 +11,10 @@ import {
 } from '../src/shared/prompt-suggestions.js';
 import {
   PROMPT_SUGGESTIONS_CONTEXT_NAME,
+  PROMPT_SUGGESTIONS_PRESTEP_SOURCE_KIND,
   PROMPT_SUGGESTIONS_SECTION_NAME,
   appendTailOptionsReminderToLlmOptions,
+  registerPromptSuggestionsPreStepReminder,
   registerPromptSuggestionsSystemPrompt,
   shouldInterceptLlmCallForSuggestions,
   wrapLlmStreamForPromptSuggestions,
@@ -589,4 +591,74 @@ test('appendTailOptionsReminderToLlmOptions injects transient reminder on multi-
   assert.equal(appendTailOptionsReminderToLlmOptions(toolTailOpts), true);
   assert.equal(toolTailOpts.messages[4].content.length, 2);
   assert.match(toolTailOpts.messages[4].content[1].text, /\[OPTIONS:/);
+
+  // DSH 0.4.0 deep-frozen llm/stream options must return false without throwing
+  const frozenOpts = Object.freeze({
+    messages: Object.freeze([turnStartUser, step1Assistant, step1Tool, step2Assistant, subagentNotice]),
+  });
+  assert.equal(appendTailOptionsReminderToLlmOptions(frozenOpts), false);
+});
+
+test('registerPromptSuggestionsPreStepReminder injects reminder via agent/pre-step on multi-step turns and never resurrects finished turns', async () => {
+  const listeners = new Map();
+  const fakeCtx = {
+    on(event, fn) {
+      listeners.set(event, fn);
+      return () => { listeners.delete(event); };
+    },
+  };
+  let enabled = true;
+  const fakeStore = { isPromptSuggestionsEnabledSync: () => enabled };
+  const dispose = registerPromptSuggestionsPreStepReminder(fakeCtx, fakeStore, { minAssistantSteps: 2 });
+  const preStep = listeners.get('agent/pre-step');
+  assert.equal(typeof preStep, 'function');
+
+  const turnStart = { role: 'user', content: [{ type: 'text', text: '<system-reminder>[OPTIONS: A | B]</system-reminder>\nTask' }] };
+  const a1 = { role: 'assistant', content: [{ type: 'tool-call', name: 'bash' }] };
+  const t1 = { role: 'tool', content: [{ type: 'text', text: 'ok' }] };
+  const a2 = { role: 'assistant', content: [{ type: 'tool-call', name: 'read' }] };
+  const t2 = { role: 'tool', content: [{ type: 'text', text: 'file' }] };
+
+  const makeAgent = (derived, header = {}) => ({
+    id: 'sess-main',
+    session: { id: 'sess-main', header, deriveMessages: () => derived },
+  });
+
+  // 1. Step 1 is skipped (handled by systemPrompt.context).
+  const resStep1 = await preStep(
+    { agent: makeAgent([turnStart, a1, t1, a2, t2]), step: 1, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }),
+  );
+  assert.equal(resStep1.messages.length, 1);
+
+  // 2. Step 3 after 2 assistant steps + trailing tool result -> injects reminder!
+  const resStep3 = await preStep(
+    { agent: makeAgent([turnStart, a1, t1, a2, t2]), step: 3, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [] }),
+  );
+  assert.equal(resStep3.messages.length, 1);
+  assert.equal(resStep3.messages[0].source.kind, PROMPT_SUGGESTIONS_PRESTEP_SOURCE_KIND);
+  assert.match(resStep3.messages[0].content[0].text, /<system-reminder>[\s\S]*\[OPTIONS:/);
+
+  // 3. Turn stopping (empty decision.messages AND last derived message is assistant, NOT tool) -> MUST NOT inject!
+  const resStopping = await preStep(
+    { agent: makeAgent([turnStart, a1, t1, a2]), step: 3, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [] }),
+  );
+  assert.equal(resStopping.messages.length, 0, 'must never resurrect a completed turn with no tool result');
+
+  // 4. Subagent session and disabled toggle -> skipped cleanly.
+  const resSub = await preStep(
+    { agent: makeAgent([turnStart, a1, t1, a2, t2], { origin: 'subagent' }), step: 3, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [] }),
+  );
+  assert.equal(resSub.messages.length, 0);
+
+  enabled = false;
+  const resDisabled = await preStep(
+    { agent: makeAgent([turnStart, a1, t1, a2, t2]), step: 3, signal: new AbortController().signal },
+    async () => ({ kind: 'enter', messages: [] }),
+  );
+  assert.equal(resDisabled.messages.length, 0);
+  dispose();
 });

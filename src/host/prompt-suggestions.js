@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createOptionsStreamFilter } from '../shared/prompt-suggestions.js';
 
 export const PROMPT_SUGGESTIONS_SECTION_NAME = 'dsh-margin:prompt-suggestions';
@@ -13,6 +14,7 @@ export const PROMPT_SUGGESTIONS_POLICY_TEXT = [
 ].join('\n');
 
 export const PROMPT_SUGGESTIONS_CONTEXT_NAME = 'dsh-margin:prompt-suggestions-reminder';
+export const PROMPT_SUGGESTIONS_PRESTEP_SOURCE_KIND = 'dsh-margin-suggestions-reminder';
 
 export const PROMPT_SUGGESTIONS_CONTEXT_REMINDER =
   'Follow-up suggestions are enabled: end your final user-facing reply (not tool-call steps) with one final line `[OPTIONS: Option 1 | Option 2 | Option 3]` (2–4 concise user-voice next actions in the conversation language, nothing after `]`).';
@@ -42,7 +44,7 @@ function messageContainsOptionsReminder(msg) {
  * keeping prefix prompt caches and persisted session history untouched.
  */
 export function appendTailOptionsReminderToLlmOptions(options, { minAssistantSteps = 2 } = {}) {
-  if (!options || typeof options !== 'object' || !Array.isArray(options.messages) || options.messages.length === 0) {
+  if (!options || typeof options !== 'object' || Object.isFrozen(options) || !Array.isArray(options.messages) || options.messages.length === 0) {
     return false;
   }
   const lastIdx = options.messages.length - 1;
@@ -85,6 +87,83 @@ export function appendTailOptionsReminderToLlmOptions(options, { minAssistantSte
   nextMessages[lastIdx] = nextLastMsg;
   options.messages = nextMessages;
   return true;
+}
+
+function deriveSessionMessagesSafe(session) {
+  if (!session || typeof session !== 'object') return [];
+  if (typeof session.deriveMessages === 'function') {
+    try {
+      const derived = session.deriveMessages();
+      if (Array.isArray(derived)) return derived;
+    } catch {
+      // Fall back to raw event scan below.
+    }
+  }
+  const events = typeof session.snapshotEvents === 'function'
+    ? session.snapshotEvents()
+    : (Array.isArray(session.events) ? session.events : []);
+  const surfaceNodes = Array.isArray(session.surface?.nodes) ? new Set(session.surface.nodes) : null;
+  const out = [];
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    if (surfaceNodes && typeof ev.seq === 'number' && !surfaceNodes.has(ev.seq)) continue;
+    if (ev.type === 'user/message' && ev.data) out.push(ev.data);
+    else if (ev.type === 'assistant/message' && ev.data?.message) out.push(ev.data.message);
+    else if (ev.type === 'tool/result' && ev.data?.message) out.push(ev.data.message);
+  }
+  return out;
+}
+
+export function shouldInjectPreStepOptionsReminder(session, decision, step, { minAssistantSteps = 2 } = {}) {
+  if (!decision || decision.kind === 'reject') return false;
+  const incoming = Array.isArray(decision.messages) ? decision.messages : [];
+  // Never wake an empty step-1 turn or inject on step 1 (handled by systemPrompt.context).
+  if (typeof step !== 'number' || step < 2) return false;
+  if (incoming.some((msg) => messageContainsOptionsReminder(msg))) return false;
+
+  const messages = deriveSessionMessagesSafe(session);
+  if (messages.length === 0) return false;
+  const lastDerived = messages[messages.length - 1];
+  // Only inject on a genuine continuation step (after tool results, or when steering/subagent
+  // messages are entering this step) — never resurrect a turn that is about to stop.
+  if (incoming.length === 0 && lastDerived?.role !== 'tool') return false;
+
+  let assistantSteps = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'assistant') assistantSteps += 1;
+    if (messageContainsOptionsReminder(msg)) break;
+  }
+  return assistantSteps >= minAssistantSteps;
+}
+
+export function registerPromptSuggestionsPreStepReminder(ctx, store, { minAssistantSteps = 2 } = {}) {
+  if (!ctx || typeof ctx.on !== 'function') return () => {};
+  return ctx.on('agent/pre-step', async (input, next) => {
+    const decision = await next();
+    try {
+      if (!decision || decision.kind === 'reject' || input?.signal?.aborted) return decision;
+      const session = input?.agent?.session;
+      if (!shouldSuggestForSession(session, store)) return decision;
+      if (!shouldInjectPreStepOptionsReminder(session, decision, input?.step, { minAssistantSteps })) {
+        return decision;
+      }
+      const reminderMessage = {
+        id: `msg-${randomUUID()}`,
+        role: 'user',
+        source: { kind: PROMPT_SUGGESTIONS_PRESTEP_SOURCE_KIND, form: 'notice' },
+        content: [{ type: 'text', text: TAIL_OPTIONS_REMINDER_BLOCK }],
+      };
+      return {
+        ...decision,
+        messages: [...(Array.isArray(decision.messages) ? decision.messages : []), reminderMessage],
+      };
+    } catch {
+      // Fail-open: never block an agent step on suggestion reminder injection.
+      return decision;
+    }
+  });
 }
 
 export const PROMPT_SUGGESTIONS_RETIREMENT_TEXT =

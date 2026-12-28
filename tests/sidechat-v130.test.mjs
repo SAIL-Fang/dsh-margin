@@ -8,9 +8,11 @@ import {
   SIDECHAT_POLICY_SECTION_NAME,
   SIDECHAT_POLICY_TEXT,
   SIDECHAT_RETIREMENT_TEXT,
+  forkSideChatSession,
   registerSideChatSystemPrompt,
   sanitizeSideChatSession,
 } from '../src/host/sidechat-policy.js';
+import { createHttpApiHandler } from '../src/host/http-api.js';
 import { purgeEphemeralSideChatsOnBoot } from '../index.js';
 import { SideClientController } from '../src/client/api-client.js';
 import { extractFinalizedSideReplyText } from '../src/client/side-chat-tab.js';
@@ -148,6 +150,98 @@ test('SideClientController._forkSideSession uses origin:side and degrades gracef
   await ctrl._forkSideSession({ sessionId: 'main-1', increaseTitle: false });
   assert.equal(forkCalls.length, 4);
   assert.equal('origin' in forkCalls[3], false);
+});
+
+test('forkSideChatSession creates durable origin:side child via Host sessionController.forkSession and Client prefers it', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dsh-side-fork-'));
+  const store = new SideStore({ storagePath: path.join(dir, 'store.json') });
+  try {
+    const received = [];
+    const fakeCtx = {
+      get(key) {
+        if (key === 'sessionController') {
+          return {
+            async forkSession(sessionId, plan) {
+              const chosen = await plan({ header: { id: sessionId, origin: undefined } });
+              received.push({ sessionId, chosen });
+              if (chosen.cut.kind === 'exact' && chosen.cut.seq === 999) {
+                const err = new Error('session/fork-unavailable: no completed turn');
+                err.code = 'session/fork-unavailable';
+                throw err;
+              }
+              return { sessionId: 'side-native-040' };
+            },
+          };
+        }
+        return undefined;
+      },
+    };
+
+    const handler = createHttpApiHandler(store, {
+      forkSideChat: (payload) => forkSideChatSession(fakeCtx, payload),
+    });
+
+    // 1. Default completed-turn fork writes origin:'side' + parentSession
+    const res = await handler(new Request('http://localhost/api/dsh-side', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sidechat.fork', sessionId: 'main-42' }),
+    }));
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.ok, true);
+    assert.equal(json.data.sessionId, 'side-native-040');
+    assert.equal(json.data.origin, 'side');
+    assert.deepEqual(received[0], {
+      sessionId: 'main-42',
+      chosen: {
+        cut: { kind: 'latest-completed-turn' },
+        meta: { origin: 'side', parentSession: 'main-42' },
+      },
+    });
+
+    // 2. Exact atSeq cut forwards { kind: 'exact', seq } and propagates FORK_UNAVAILABLE as 409
+    const res409 = await handler(new Request('http://localhost/api/dsh-side', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sidechat.fork', sessionId: 'main-42', atSeq: 999 }),
+    }));
+    assert.equal(res409.status, 409);
+    const errJson = await res409.json();
+    assert.equal(errJson.error.code, 'FORK_UNAVAILABLE');
+
+    // 3. Client _forkSideSession calls Host sidechat.fork first and never calls client sessions.fork when Host succeeds
+    let clientForkCalls = 0;
+    const ctrl = new SideClientController({
+      sessions: {
+        fork: async () => { clientForkCalls += 1; return 'client-fallback'; },
+        list: { getSnapshot: () => ({ byId: {} }) },
+      },
+    });
+    const posted = [];
+    ctrl._post = async (body) => {
+      posted.push(body);
+      return { sessionId: 'side-host-1', origin: 'side' };
+    };
+    const sid = await ctrl._forkSideSession({ sessionId: 'main-42', atSeq: 12, increaseTitle: false });
+    assert.equal(sid, 'side-host-1');
+    assert.equal(clientForkCalls, 0);
+    assert.deepEqual(posted, [{ action: 'sidechat.fork', sessionId: 'main-42', atSeq: 12 }]);
+
+    // 4. When Host lacks forkSession (501 HOST_FORK_UNAVAILABLE), Client caches fallback cleanly
+    ctrl._post = async () => {
+      const err = new Error('unavailable');
+      err.status = 501;
+      err.code = 'HOST_FORK_UNAVAILABLE';
+      throw err;
+    };
+    const fallbackSid = await ctrl._forkSideSession({ sessionId: 'main-42', increaseTitle: false });
+    assert.equal(fallbackSid, 'client-fallback');
+    assert.equal(ctrl.supportsHostSideFork, false);
+    assert.equal(clientForkCalls, 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('SideClientController.insertSideReplyIntoMain quotes into main composer and exits fullscreen', async () => {

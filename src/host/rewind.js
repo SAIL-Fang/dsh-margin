@@ -61,7 +61,7 @@ function stripInlineMarkerBlocks(message) {
 }
 
 export function stripRewindMarkersFromLlmOptions(options) {
-  if (!options || typeof options !== 'object' || !Array.isArray(options.messages)) return false;
+  if (!options || typeof options !== 'object' || Object.isFrozen(options) || !Array.isArray(options.messages)) return false;
   let changed = false;
   const filtered = [];
   for (const msg of options.messages) {
@@ -320,35 +320,48 @@ export async function rewindSessionInPlace(ctx, store, input = {}) {
       cwd: resolveAgentCwd(agent, session),
     });
     const shouldNotifyLlm = input.notifyLlm !== false && workspaceChanges.hasChanges;
-    const replacementText = shouldNotifyLlm
-      ? formatRewindWorkspaceNote(workspaceChanges)
-      : REWIND_MARKER_TEXT;
-    const replacementSourceKind = shouldNotifyLlm
-      ? REWIND_WORKSPACE_NOTE_SOURCE_KIND
-      : REWIND_SOURCE_KIND;
+    const replaceSurfaceOpts = {
+      surfaceOp: {
+        op: 'replace',
+        startSeq: plan.startSeq,
+        endSeq: plan.endSeq,
+      },
+      sourceEventSeqs: [...plan.shadowedSeqs],
+    };
 
-    const appended = session.append(
-      'user/message',
-      {
-        id: `msg-${randomUUID()}`,
-        role: 'user',
-        source: { kind: replacementSourceKind },
-        content: [
-          {
-            type: 'text',
-            text: replacementText,
-          },
-        ],
-      },
-      {
-        surfaceOp: {
-          op: 'replace',
-          startSeq: plan.startSeq,
-          endSeq: plan.endSeq,
+    let appended;
+    if (shouldNotifyLlm) {
+      appended = session.append(
+        'user/message',
+        {
+          id: `msg-${randomUUID()}`,
+          role: 'user',
+          source: { kind: REWIND_WORKSPACE_NOTE_SOURCE_KIND },
+          content: [
+            {
+              type: 'text',
+              text: formatRewindWorkspaceNote(workspaceChanges),
+            },
+          ],
         },
-        sourceEventSeqs: [...plan.shadowedSeqs],
-      },
-    );
+        replaceSurfaceOpts,
+      );
+    } else {
+      // Format v4 forbids system/developer/assistant surface events outside an open step,
+      // whereas user/message is valid between turns and every pi-ai provider adapter
+      // (Gemini, Anthropic, OpenAI Completions/Responses) skips empty user content: []
+      // without sending any wire message or marker text to the LLM.
+      appended = session.append(
+        'user/message',
+        {
+          id: `msg-${randomUUID()}`,
+          role: 'user',
+          source: { kind: REWIND_SOURCE_KIND },
+          content: [],
+        },
+        replaceSurfaceOpts,
+      );
+    }
 
     if (typeof session.flush === 'function') {
       await session.flush();

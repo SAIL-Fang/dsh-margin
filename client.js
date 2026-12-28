@@ -1434,11 +1434,43 @@ window.__ModuleLoader__.load({
         'edit.cancel': '取消',
         'edit.placeholder': '改写这条消息… (⌘/Ctrl + Enter 发送)',
         'edit.messageLabel': '消息内容',
-        'edit.skillHint': '在开头或空格后输入 / 查找技能，按 Enter 插入',
+        'edit.skillHint': '输入 / 查找技能，输入 @ 引用对话、文件或插件',
         'edit.skillList': '匹配的技能',
         'edit.skillLoading': '正在加载技能…',
         'edit.skillEmpty': '没有匹配的技能',
         'edit.skillError': '暂时无法加载技能，仍可保存并重发。',
+        'edit.skillUserOnly': '仅手动触发',
+        'edit.refList': '可引用的对话、文件与插件',
+        'edit.refLoading': '正在搜索对话、文件与插件…',
+        'edit.refEmpty': '没有匹配的对话、文件或插件',
+        'edit.refError': '暂时无法加载引用候选，仍可保存并重发。',
+        'edit.refTabAll': '全部',
+        'edit.refTabSessions': '对话',
+        'edit.refTabFiles': '文件',
+        'edit.refTabPlugins': '插件',
+        'edit.refSectionSubagents': '子智能体',
+        'edit.refSectionSessions': '对话',
+        'edit.refSectionFiles': '文件与文件夹',
+        'edit.refSectionPlugins': '插件',
+        'edit.refNoCwd': '（无工作目录）',
+        'edit.refTimeNow': '刚刚',
+        'edit.refTimeMinutes': '{n}分钟',
+        'edit.refTimeHours': '{n}小时',
+        'edit.refTimeDays': '{n}天',
+        'edit.refTimeMonths': '{n}个月',
+        'edit.refTimeYears': '{n}年',
+        'edit.refDrillTooltip': '进入目录 (Tab)',
+        'edit.refLimitError': '单条消息最多同时引用 {max} 个对话',
+        'edit.refPluginLimitError': '单条消息最多同时引用 {max} 个插件',
+        'edit.refSelfError': '不能引用当前对话自身',
+        'edit.referencedSessions': '已引用的对话与插件',
+        'edit.removeSessionRef': '移除对话引用 {name}',
+        'edit.removeSessionRefTooltip': '移除对话引用',
+        'edit.removePluginRef': '移除插件引用 {name}',
+        'edit.removePluginRefTooltip': '移除插件引用',
+        'edit.addReference': '引用',
+        'edit.addReferenceTooltip': '通过 @ 引用其他对话、工作区文件或已安装插件（也支持直接拖入对话）',
+        'edit.dropSessionHint': '松开鼠标即可引用此对话',
         'edit.busyError': '请先停止当前正在生成的回复后再编辑',
         'edit.restartRequired': '原会话改写后端尚未加载，请先重启一次 DeepSeek Harness 桌面端生效',
         'edit.diskChangesFiles': '本轮已改动 {count} 个文件（文件不会自动恢复）',
@@ -1588,11 +1620,43 @@ window.__ModuleLoader__.load({
         'edit.cancel': 'Cancel',
         'edit.placeholder': 'Edit this message… (⌘/Ctrl + Enter to send)',
         'edit.messageLabel': 'Message text',
-        'edit.skillHint': 'Type / at the start or after a space to find a skill. Press Enter to insert.',
+        'edit.skillHint': 'Type / for skills, @ to reference sessions, files, or plugins',
         'edit.skillList': 'Matching skills',
         'edit.skillLoading': 'Loading skills…',
         'edit.skillEmpty': 'No matching skills',
         'edit.skillError': 'Skills could not be loaded. You can still save and resend.',
+        'edit.skillUserOnly': 'Manual only',
+        'edit.refList': 'Matching sessions, files, and plugins',
+        'edit.refLoading': 'Searching sessions, files & plugins…',
+        'edit.refEmpty': 'No matching sessions, files, or plugins',
+        'edit.refError': 'References could not be loaded. You can still save and resend.',
+        'edit.refTabAll': 'All',
+        'edit.refTabSessions': 'Sessions',
+        'edit.refTabFiles': 'Files',
+        'edit.refTabPlugins': 'Plugins',
+        'edit.refSectionSubagents': 'Subagents',
+        'edit.refSectionSessions': 'Sessions',
+        'edit.refSectionFiles': 'Files & folders',
+        'edit.refSectionPlugins': 'Plugins',
+        'edit.refNoCwd': '(no cwd)',
+        'edit.refTimeNow': 'now',
+        'edit.refTimeMinutes': '{n}min',
+        'edit.refTimeHours': '{n}h',
+        'edit.refTimeDays': '{n}d',
+        'edit.refTimeMonths': '{n}mo',
+        'edit.refTimeYears': '{n}y',
+        'edit.refDrillTooltip': 'Open folder (Tab)',
+        'edit.refLimitError': 'A message can reference at most {max} sessions',
+        'edit.refPluginLimitError': 'A message can reference at most {max} plugins',
+        'edit.refSelfError': 'A session cannot reference itself',
+        'edit.referencedSessions': 'Referenced sessions and plugins',
+        'edit.removeSessionRef': 'Remove session reference {name}',
+        'edit.removeSessionRefTooltip': 'Remove session reference',
+        'edit.removePluginRef': 'Remove plugin reference {name}',
+        'edit.removePluginRefTooltip': 'Remove plugin reference',
+        'edit.addReference': 'Mention',
+        'edit.addReferenceTooltip': 'Reference sessions, workspace files, or installed plugins with @ (or drag a session here)',
+        'edit.dropSessionHint': 'Drop session to reference',
         'edit.busyError': 'Stop the running response before editing a previous message',
         'edit.restartRequired': 'Restart DeepSeek Harness Desktop once to activate the in-place edit backend',
         'edit.diskChangesFiles': 'This turn modified {count} file(s) (changes remain on disk)',
@@ -2988,6 +3052,86 @@ window.__ModuleLoader__.load({
       cursor: default;
     }
 
+    .dsh-side-edit-at-glyph {
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1;
+    }
+
+    .dsh-side-edit-refs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .dsh-side-edit-ref-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 280px;
+      height: 28px;
+      padding: 0 5px 0 8px;
+      border-radius: 8px;
+      border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 32%, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24)));
+      background: var(--dsw-alias-state-business-tertiary, color-mix(in srgb, var(--dsw-alias-state-business-primary, #4176e6) 11%, transparent));
+      color: var(--dsw-alias-state-business-primary, #4176e6);
+      font-size: 12px;
+      font-weight: 500;
+      box-sizing: border-box;
+    }
+
+    .dsh-side-edit-ref-chip .dsh-side-user-ref-icon {
+      color: currentColor;
+      opacity: 0.9;
+    }
+
+    .dsh-side-edit-ref-chip--plugin {
+      border-color: color-mix(in srgb, #8b5cf6 36%, var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.24)));
+      background: color-mix(in srgb, #8b5cf6 12%, transparent);
+      color: #6d28d9;
+    }
+
+    body[data-ds-dark-theme] .dsh-side-edit-ref-chip--plugin {
+      border-color: color-mix(in srgb, #a78bfa 40%, var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14)));
+      background: color-mix(in srgb, #a78bfa 16%, transparent);
+      color: #c4b5fd;
+    }
+
+    .dsh-side-edit-ref-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dsh-side-edit-ref-remove {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      color: inherit;
+      opacity: 0.72;
+      cursor: pointer;
+      transition: background-color 110ms ease, opacity 110ms ease, color 110ms ease;
+    }
+
+    .dsh-side-edit-ref-remove:hover:not(:disabled) {
+      opacity: 1;
+      background: var(--dsw-alias-interactive-bg-hover-danger, rgba(239, 68, 68, 0.14));
+      color: var(--dsw-alias-state-error-primary, #ef4444);
+    }
+
+    .dsh-side-edit-ref-remove:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+
     .dsh-side-edit-images {
       display: flex;
       flex-wrap: wrap;
@@ -3250,6 +3394,171 @@ window.__ModuleLoader__.load({
       color: var(--dsw-alias-label-secondary, inherit);
       font-size: 12px;
       font-weight: 400;
+    }
+
+    .dsh-side-user-skill-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .dsh-side-user-skill-badge {
+      flex: none;
+      padding: 0 5px;
+      border-radius: 4px;
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.14));
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 16px;
+    }
+
+    .dsh-side-user-ref-popover .dsh-side-user-ref-list {
+      max-height: min(300px, 42vh);
+    }
+
+    .dsh-side-user-ref-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 4px 6px;
+      margin-bottom: 2px;
+      border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.16));
+    }
+
+    .dsh-side-user-ref-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 8px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 100ms ease, color 100ms ease;
+    }
+
+    .dsh-side-user-ref-tab:hover {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.12));
+      color: var(--dsw-alias-label-primary, inherit);
+    }
+
+    .dsh-side-user-ref-tab--active {
+      background: var(--dsw-alias-state-business-subtle, var(--dsw-alias-interactive-bg-hover, rgba(65, 118, 230, 0.16)));
+      color: var(--dsw-alias-label-primary, inherit);
+      font-weight: 600;
+    }
+
+    .dsh-side-user-ref-tab-count {
+      font-size: 10.5px;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-weight: 500;
+    }
+
+    .dsh-side-user-ref-section {
+      padding: 5px 8px 2px;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 16px;
+      user-select: none;
+    }
+
+    .dsh-side-user-ref-section:not(:first-child) {
+      margin-top: 3px;
+    }
+
+    .dsh-side-user-ref-option {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 32px;
+      padding: 5px 8px;
+      overflow-wrap: normal;
+    }
+
+    .dsh-side-user-ref-icon {
+      flex: none;
+      color: var(--dsw-alias-menu-icon, var(--dsw-alias-label-secondary, inherit));
+    }
+
+    .dsh-side-user-ref-name {
+      flex: 0 1 auto;
+      max-width: 56%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .dsh-side-user-ref-alias {
+      flex: 0 1 auto;
+      max-width: 24%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-size: 11.5px;
+      font-weight: 400;
+    }
+
+    .dsh-side-user-ref-meta {
+      flex: 1 1 0;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: right;
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-size: 11.5px;
+      font-weight: 400;
+    }
+
+    .dsh-side-user-ref-drill-wrap {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
+    }
+
+    .dsh-side-user-ref-drill-key {
+      display: none;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.16));
+      color: var(--dsw-alias-label-tertiary, inherit);
+      font-family: inherit;
+      font-size: 10px;
+      line-height: 16px;
+    }
+
+    .dsh-side-user-ref-option[aria-selected='true'] .dsh-side-user-ref-drill-key {
+      display: inline-flex;
+    }
+
+    .dsh-side-user-ref-drill-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--dsw-alias-label-secondary, inherit);
+      cursor: pointer;
+    }
+
+    .dsh-side-user-ref-drill-btn:hover {
+      background: var(--dsw-alias-interactive-bg-hover, rgba(128, 128, 128, 0.18));
+      color: var(--dsw-alias-label-primary, inherit);
     }
 
     /* Cmd+F / Ctrl+F in-session find bar */
@@ -6308,6 +6617,7 @@ window.__ModuleLoader__.load({
         this.knownSideChatIds = readAllSideChatIds();
         this.discardedSideChatIds = new Set();
         this.supportsNativeSideOrigin = true;
+        this.supportsHostSideFork = true;
         this.attachVisualImages = readAttachVisualImagesPref();
         this.promptSuggestionsEnabled = readPromptSuggestionsPref();
         this.visualBaseSnapshots = new Map();
@@ -6754,6 +7064,7 @@ window.__ModuleLoader__.load({
           const msg = json?.error?.message || `HTTP ${res.status}`;
           const err = new Error(msg);
           err.status = res.status;
+          err.code = json?.error?.code || '';
           throw err;
         }
         this.offline = false;
@@ -7004,6 +7315,32 @@ window.__ModuleLoader__.load({
       }
 
       async _forkSideSession(baseOpts) {
+        // 1. Prefer Host-side native fork (DSH 0.4.0+ sessionController.forkSession -> durable origin:'side').
+        if (this.supportsHostSideFork) {
+          try {
+            const res = await this._post({
+              action: 'sidechat.fork',
+              sessionId: baseOpts.sessionId,
+              ...(typeof baseOpts.atSeq === 'number' ? { atSeq: baseOpts.atSeq } : {}),
+            });
+            if (res && typeof res.sessionId === 'string' && res.sessionId) {
+              return res.sessionId;
+            }
+          } catch (err) {
+            const code = String(err?.code || '');
+            const msg = String(err?.message || err || '');
+            const isUnavailable = code === 'FORK_UNAVAILABLE'
+              || msg.includes('fork-unavailable')
+              || msg.includes('no completed turn');
+            if (isUnavailable) {
+              throw err;
+            }
+            if (code === 'HOST_FORK_UNAVAILABLE' || code === 'UNKNOWN_ACTION' || msg.includes('Unsupported action') || err?.status === 501 || err?.status === 400) {
+              this.supportsHostSideFork = false;
+            }
+          }
+        }
+        // 2. Fallback for DSH 0.3.x (client fork accepted origin:'side') and 0.2.x (plain fork + CSS hide).
         if (!this.supportsNativeSideOrigin) {
           return this.ctx.sessions.fork(baseOpts);
         }
@@ -10919,6 +11256,998 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // ---- src/client/edit-reference-picker.js ----
+    const MAX_EDIT_SESSION_REFERENCES = 3;
+    const MAX_EDIT_PLUGIN_REFERENCES = 8;
+    const SESSION_DRAG_MIME = 'application/x-dsh-session';
+
+    const EDIT_REF_SESSION_SCHEME = 'dsh-session:';
+    const EDIT_REF_PLUGIN_SCHEME = 'dsh-plugin:';
+    const EDIT_REF_PLUGIN_PACKAGE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
+    const EDIT_REF_WIRE_PATTERN = /@\[((?:\\.|[^\\\]])*)\]\(((?:dsh-session|dsh-plugin):[^\s)]+)\)/gu;
+    const CLOSED_EDIT_REFERENCES = {
+      status: 'closed',
+      trigger: '@',
+      filter: 'all',
+      query: '',
+      quoted: false,
+      items: [],
+      allItems: [],
+      counts: { all: 0, sessions: 0, files: 0, plugins: 0 },
+      index: 0,
+      loading: false,
+    };
+
+    function editRefUnescapeLabel(raw) {
+      return String(raw || '').replace(/\\(.)/gu, '$1');
+    }
+
+    function editRefCleanLabel(raw, fallback) {
+      const cleaned = String(raw ?? fallback ?? '').replace(/[\r\n]+/g, ' ').trim();
+      return cleaned || String(fallback || '');
+    }
+
+    function editRefKindOf(ref) {
+      if (!ref || typeof ref !== 'object') return 'session';
+      if (ref.kind === 'plugin' || (typeof ref.packageName === 'string' && ref.packageName && !ref.sessionId)) {
+        return 'plugin';
+      }
+      return 'session';
+    }
+
+    function editRefIdOf(ref) {
+      if (!ref || typeof ref !== 'object') return '';
+      if (editRefKindOf(ref) === 'plugin') return String(ref.packageName || ref.id || '');
+      return String(ref.sessionId || ref.id || '');
+    }
+
+    function editRefKeyOf(ref) {
+      const kind = editRefKindOf(ref);
+      const id = editRefIdOf(ref);
+      return id ? `${kind}:${id}` : '';
+    }
+    function isPluginPackageName(value) {
+      return typeof value === 'string' && EDIT_REF_PLUGIN_PACKAGE.test(value);
+    }
+    function encodeSessionReferenceUri(sessionId) {
+      const id = String(sessionId ?? '');
+      const bytes = new TextEncoder().encode(JSON.stringify(id));
+      const payload = uint8ArrayToBase64(bytes)
+        .replaceAll('+', '-')
+        .replaceAll('/', '_')
+        .replace(/=+$/u, '');
+      return `${EDIT_REF_SESSION_SCHEME}${payload}`;
+    }
+    function decodeSessionReferenceUri(uri) {
+      if (typeof uri !== 'string' || !uri.startsWith(EDIT_REF_SESSION_SCHEME)) return null;
+      const payload = uri.slice(EDIT_REF_SESSION_SCHEME.length);
+      if (!/^[A-Za-z0-9_-]+$/.test(payload)) return null;
+      try {
+        const padded = payload.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (payload.length % 4)) % 4);
+        let bytes;
+        if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+          bytes = Buffer.from(padded, 'base64');
+        } else if (typeof atob === 'function') {
+          const bin = atob(padded);
+          bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        } else {
+          return null;
+        }
+        const parsed = JSON.parse(new TextDecoder().decode(bytes));
+        if (typeof parsed !== 'string' || !parsed) return null;
+        if (encodeSessionReferenceUri(parsed) !== uri) return null;
+        return parsed;
+      } catch {
+        return null;
+      }
+    }
+    function formatSessionReferenceMention(reference) {
+      if (!reference || typeof reference.sessionId !== 'string' || !reference.sessionId) return '';
+      const clean = editRefCleanLabel(reference.label, reference.sessionId);
+      const escaped = clean.replace(/[\\\]]/gu, (match) => `\\${match}`);
+      return `@[${escaped}](${encodeSessionReferenceUri(reference.sessionId)})`;
+    }
+    function formatPluginReferenceMention(reference) {
+      if (!reference || !isPluginPackageName(reference.packageName)) return '';
+      const clean = editRefCleanLabel(reference.label, reference.packageName);
+      const escaped = clean.replace(/[\\\]]/gu, (match) => `\\${match}`);
+      return `@[${escaped}](${EDIT_REF_PLUGIN_SCHEME}${reference.packageName})`;
+    }
+    function decodePluginReferenceUri(uri) {
+      if (typeof uri !== 'string' || !uri.startsWith(EDIT_REF_PLUGIN_SCHEME)) return null;
+      const pkg = uri.slice(EDIT_REF_PLUGIN_SCHEME.length);
+      return isPluginPackageName(pkg) ? pkg : null;
+    }
+    function formatEditFileMention(candidate, preserveQuote = false) {
+      if (!candidate || typeof candidate.path !== 'string' || !candidate.path) return undefined;
+      const pathText = candidate.kind === 'directory' ? `${candidate.path}/` : candidate.path;
+      if (/[\u0000-\u001f\u007f-\u009f"]/u.test(pathText)) return undefined;
+      const quoted = Boolean(preserveQuote) || /\s/u.test(pathText);
+      if (!quoted) return `@${pathText}`;
+      if (candidate.kind === 'directory') return `@"${pathText}`;
+      return `@"${pathText}"`;
+    }
+    function editReferenceHit(text, caret, end) {
+      if (caret !== end || caret == null || typeof text !== 'string') return null;
+      const before = text.slice(0, caret);
+      const pos = before.length;
+      const quoted = /(?:^|[\s([{（【「“，。、：；！？])(@"([^"\r\n]*))$/u.exec(before);
+      if (quoted && quoted[1] !== undefined && quoted[2] !== undefined) {
+        return {
+          start: pos - quoted[1].length,
+          caret: pos,
+          query: quoted[2],
+          quoted: true,
+        };
+      }
+      const plain = /(?:^|[\s([{（【「“，。、：；！？])(@([^\s]*))$/u.exec(before);
+      if (!plain || plain[1] === undefined || plain[2] === undefined) return null;
+      // Ignore doubled @@ or already-complete canonical @[label](dsh-session:|dsh-plugin:...) tokens.
+      if (plain[2].startsWith('@')) return null;
+      if (/^\[(?:\\.|[^\\\]])*\]\((?:dsh-session|dsh-plugin):[^\s)]+\)$/u.test(plain[2])) return null;
+      // Ignore closed quoted file mentions such as @"path with spaces".
+      if (plain[2].length >= 2 && plain[2].startsWith('"') && plain[2].endsWith('"')) return null;
+      return {
+        start: pos - plain[1].length,
+        caret: pos,
+        query: plain[2],
+        quoted: false,
+      };
+    }
+
+    function sameEditReferenceHit(a, b) {
+      return Boolean(a && b && a.start === b.start && a.caret === b.caret && a.query === b.query && a.quoted === b.quoted);
+    }
+    function allocateEditRefLabel(knownRefs, { kind = 'session', id, rawLabel, canonicalMention = '' }) {
+      const normalizedKind = kind === 'plugin' ? 'plugin' : 'session';
+      const targetId = String(id || '');
+      const targetKey = `${normalizedKind}:${targetId}`;
+      const list = Array.isArray(knownRefs) ? knownRefs : [];
+      const existing = list.find((item) => item && editRefKeyOf(item) === targetKey);
+      if (existing) {
+        return normalizedKind === 'plugin'
+          ? { kind: 'plugin', id: targetId, packageName: targetId, label: existing.label, mention: existing.mention }
+          : { kind: 'session', id: targetId, sessionId: targetId, label: existing.label, mention: existing.mention };
+      }
+
+      const base = editRefCleanLabel(rawLabel, targetId);
+      let label = base;
+      const labelTaken = (candidate) => list.some((item) => item && editRefKeyOf(item) !== targetKey && item.label === candidate);
+      if (labelTaken(label)) {
+        const disambiguator = normalizedKind === 'plugin' ? targetId : targetId.slice(-6);
+        label = `${base} (${disambiguator})`;
+        let suffix = 2;
+        while (labelTaken(label)) {
+          label = `${base} (${disambiguator}-${suffix})`;
+          suffix += 1;
+        }
+      }
+
+      const schemeToken = normalizedKind === 'plugin' ? '](dsh-plugin:' : '](dsh-session:';
+      const useProvidedMention = label === base
+        && typeof canonicalMention === 'string'
+        && canonicalMention.startsWith('@[')
+        && canonicalMention.includes(schemeToken);
+
+      if (normalizedKind === 'plugin') {
+        const mention = useProvidedMention ? canonicalMention : formatPluginReferenceMention({ packageName: targetId, label });
+        return { kind: 'plugin', id: targetId, packageName: targetId, label, mention };
+      }
+      const mention = useProvidedMention ? canonicalMention : formatSessionReferenceMention({ sessionId: targetId, label });
+      return { kind: 'session', id: targetId, sessionId: targetId, label, mention };
+    }
+    function allocateSessionRefLabel(knownRefs, sessionId, rawLabel, canonicalMention = '') {
+      return allocateEditRefLabel(knownRefs, {
+        kind: 'session',
+        id: sessionId,
+        rawLabel,
+        canonicalMention,
+      });
+    }
+    function allocatePluginRefLabel(knownRefs, packageName, rawLabel, canonicalMention = '') {
+      return allocateEditRefLabel(knownRefs, {
+        kind: 'plugin',
+        id: packageName,
+        rawLabel,
+        canonicalMention,
+      });
+    }
+    function extractInitialEditRefs(ctx, sessionId, messageSeq, bodyText, referenceLabels = []) {
+      const refs = [];
+      const raw = typeof bodyText === 'string' ? bodyText : '';
+
+      const registerRef = (kind, refId, refLabel, explicitMention = '') => {
+        if (typeof refId !== 'string' || !refId) return null;
+        if (kind === 'session' && refId === sessionId) return null;
+        if (kind === 'plugin' && !isPluginPackageName(refId)) return null;
+        const allocated = allocateEditRefLabel(refs, {
+          kind,
+          id: refId,
+          rawLabel: refLabel,
+          canonicalMention: explicitMention,
+        });
+        const key = editRefKeyOf(allocated);
+        if (!refs.some((item) => editRefKeyOf(item) === key)) {
+          refs.push(allocated);
+        }
+        return allocated;
+      };
+
+      // 1. Normalize any canonical @[label](dsh-session:...) or @[label](dsh-plugin:...) already in the body text.
+      const readableText = raw.replace(EDIT_REF_WIRE_PATTERN, (fullMatch, rawLabel, uri) => {
+        if (uri.startsWith(EDIT_REF_SESSION_SCHEME)) {
+          const decodedId = decodeSessionReferenceUri(uri);
+          if (!decodedId || decodedId === sessionId) return fullMatch;
+          const allocated = registerRef('session', decodedId, editRefUnescapeLabel(rawLabel), fullMatch);
+          return allocated ? `@${allocated.label}` : fullMatch;
+        }
+        if (uri.startsWith(EDIT_REF_PLUGIN_SCHEME)) {
+          const pkg = decodePluginReferenceUri(uri);
+          if (!pkg) return fullMatch;
+          const allocated = registerRef('plugin', pkg, editRefUnescapeLabel(rawLabel), fullMatch);
+          return allocated ? `@${allocated.label}` : fullMatch;
+        }
+        return fullMatch;
+      });
+
+      // 2. Recover structured session references from the immediately following session-reference recall event.
+      try {
+        const binding = ctx?.sessions?.binding?.(sessionId);
+        const entries = binding?.eventSource?.getSnapshot?.()?.entries;
+        if (Array.isArray(entries) && typeof messageSeq === 'number') {
+          const targetRecallSeq = messageSeq + 1;
+          for (const entry of entries) {
+            if (!entry || entry.type !== 'event') continue;
+            const ev = entry.event;
+            if (!ev || ev.type !== 'user/message' || ev.seq !== targetRecallSeq) continue;
+            const source = ev.data?.source;
+            if (source?.kind === 'session-reference' && Array.isArray(source.references)) {
+              for (const item of source.references) {
+                if (item && typeof item.sessionId === 'string' && item.sessionId) {
+                  registerRef('session', item.sessionId, item.label || item.sessionId);
+                }
+              }
+            }
+            break;
+          }
+        }
+      } catch {
+        // Ignore read errors if eventSource is unavailable.
+      }
+
+      // 3. Fallback: if referenceLabels are present but the recall event wasn't in the loaded window,
+      //    recover a unique title match from the live session list (never guessing on ambiguous titles).
+      if (Array.isArray(referenceLabels) && referenceLabels.length > 0) {
+        try {
+          const byId = ctx?.sessions?.list?.getSnapshot?.()?.byId;
+          if (byId && typeof byId === 'object') {
+            const summaries = Object.values(byId).filter((s) => s && typeof s.id === 'string' && s.id !== sessionId);
+            for (const label of referenceLabels) {
+              if (typeof label !== 'string' || !label) continue;
+              if (refs.some((item) => editRefKindOf(item) === 'session' && item.label === label)) continue;
+              const matches = summaries.filter((s) => s.title === label || s.id === label);
+              if (matches.length === 1) {
+                registerRef('session', matches[0].id, label);
+              }
+            }
+          }
+        } catch {
+          // Ignore fallback lookup errors.
+        }
+      }
+
+      return { text: readableText, refs };
+    }
+    function extractInitialEditSessionRefs(ctx, sessionId, messageSeq, bodyText, referenceLabels = []) {
+      return extractInitialEditRefs(ctx, sessionId, messageSeq, bodyText, referenceLabels);
+    }
+
+    function editRefScanDraft(draft, knownRefs, currentSessionId, onMatch) {
+      const text = typeof draft === 'string' ? draft : '';
+      const candidates = (Array.isArray(knownRefs) ? knownRefs : [])
+        .filter((item) => {
+          if (!item || typeof item !== 'object') return false;
+          const kind = editRefKindOf(item);
+          const id = editRefIdOf(item);
+          if (!id) return false;
+          if (kind === 'session' && id === currentSessionId) return false;
+          if (kind === 'plugin' && !isPluginPackageName(id)) return false;
+          return typeof item.label === 'string' && item.label.length > 0;
+        })
+        .slice()
+        .sort((a, b) => b.label.length - a.label.length);
+
+      if (!text) return '';
+
+      const wire = /@\[((?:\\.|[^\\\]])*)\]\(((?:dsh-session|dsh-plugin):[^\s)]+)\)/uy;
+      let out = '';
+      let cursor = 0;
+
+      while (cursor < text.length) {
+        const at = text.indexOf('@', cursor);
+        if (at < 0) {
+          out += text.slice(cursor);
+          break;
+        }
+        out += text.slice(cursor, at);
+
+        wire.lastIndex = at;
+        const explicit = wire.exec(text);
+        if (explicit !== null) {
+          const uri = explicit[2];
+          if (uri.startsWith(EDIT_REF_SESSION_SCHEME)) {
+            const decodedId = decodeSessionReferenceUri(uri);
+            if (decodedId && decodedId !== currentSessionId) {
+              onMatch?.({
+                source: 'wire',
+                kind: 'session',
+                id: decodedId,
+                sessionId: decodedId,
+                label: editRefUnescapeLabel(explicit[1]),
+                mention: explicit[0],
+                start: at,
+                end: at + explicit[0].length,
+              });
+            }
+          } else if (uri.startsWith(EDIT_REF_PLUGIN_SCHEME)) {
+            const pkg = decodePluginReferenceUri(uri);
+            if (pkg) {
+              onMatch?.({
+                source: 'wire',
+                kind: 'plugin',
+                id: pkg,
+                packageName: pkg,
+                label: editRefUnescapeLabel(explicit[1]),
+                mention: explicit[0],
+                start: at,
+                end: at + explicit[0].length,
+              });
+            }
+          }
+          out += explicit[0];
+          cursor = at + explicit[0].length;
+          continue;
+        }
+
+        let matched = null;
+        for (const ref of candidates) {
+          if (text.startsWith(ref.label, at + 1)) {
+            matched = ref;
+            break;
+          }
+        }
+        if (matched) {
+          const end = at + 1 + matched.label.length;
+          const kind = editRefKindOf(matched);
+          const id = editRefIdOf(matched);
+          const mention = matched.mention || (kind === 'plugin'
+            ? formatPluginReferenceMention({ packageName: id, label: matched.label })
+            : formatSessionReferenceMention({ sessionId: id, label: matched.label }));
+          onMatch?.(kind === 'plugin'
+            ? {
+              source: 'label',
+              kind: 'plugin',
+              id,
+              packageName: id,
+              label: matched.label,
+              mention,
+              start: at,
+              end,
+            }
+            : {
+              source: 'label',
+              kind: 'session',
+              id,
+              sessionId: id,
+              label: matched.label,
+              mention,
+              start: at,
+              end,
+            });
+          out += mention;
+          cursor = end;
+          continue;
+        }
+
+        out += '@';
+        cursor = at + 1;
+      }
+
+      return out;
+    }
+    function findActiveEditRefs(draft, knownRefs, currentSessionId = '') {
+      const active = [];
+      const seenKeys = new Set();
+      editRefScanDraft(draft, knownRefs, currentSessionId, (hit) => {
+        const key = `${hit.kind}:${hit.id}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          active.push(hit.kind === 'plugin'
+            ? { kind: 'plugin', id: hit.id, packageName: hit.id, label: hit.label, mention: hit.mention }
+            : { kind: 'session', id: hit.id, sessionId: hit.id, label: hit.label, mention: hit.mention });
+        }
+      });
+      return active;
+    }
+    function findActiveEditSessionRefs(draft, knownRefs, currentSessionId = '') {
+      return findActiveEditRefs(draft, knownRefs, currentSessionId);
+    }
+    function serializeEditRefs(draft, knownRefs, currentSessionId = '') {
+      const referencedSessionIds = [];
+      const referencedPluginPackages = [];
+      const seenSessions = new Set();
+      const seenPlugins = new Set();
+      const text = editRefScanDraft(draft, knownRefs, currentSessionId, (hit) => {
+        if (hit.kind === 'plugin') {
+          if (!seenPlugins.has(hit.id)) {
+            seenPlugins.add(hit.id);
+            referencedPluginPackages.push(hit.id);
+          }
+        } else if (!seenSessions.has(hit.id)) {
+          seenSessions.add(hit.id);
+          referencedSessionIds.push(hit.id);
+        }
+      });
+      return { text, referencedSessionIds, referencedPluginPackages };
+    }
+    function serializeEditSessionRefs(draft, knownRefs, currentSessionId = '') {
+      return serializeEditRefs(draft, knownRefs, currentSessionId);
+    }
+    function removeEditRefFromDraft(draft, ref) {
+      if (typeof draft !== 'string' || !draft || !ref) return typeof draft === 'string' ? draft : '';
+      const targetKey = editRefKeyOf(ref);
+      const targetLabel = ref.label || '';
+      const matches = [];
+      editRefScanDraft(draft, targetLabel ? [ref] : [], '', (hit) => {
+        const hitKey = `${hit.kind}:${hit.id}`;
+        if ((targetKey && hitKey === targetKey) || (targetLabel && hit.label === targetLabel)) {
+          matches.push(hit);
+        }
+      });
+      if (matches.length === 0) return draft;
+
+      let out = '';
+      let cursor = 0;
+      for (const hit of matches) {
+        let start = hit.start;
+        let end = hit.end;
+        const beforeChar = start > cursor ? draft.charAt(start - 1) : '';
+        const afterChar = end < draft.length ? draft.charAt(end) : '';
+        // Collapse one redundant horizontal space left behind by removing the mention token.
+        if (afterChar === ' ' && (start === 0 || beforeChar === ' ' || beforeChar === '\n' || beforeChar === '\t')) {
+          end += 1;
+        } else if (beforeChar === ' ' && (end === draft.length || afterChar === '\n' || /[，。、：；！？,.;:!?)]/u.test(afterChar))) {
+          start -= 1;
+        }
+        out += draft.slice(cursor, Math.max(cursor, start));
+        cursor = Math.max(cursor, end);
+      }
+      out += draft.slice(cursor);
+      return out;
+    }
+    function removeSessionRefFromDraft(draft, ref) {
+      return removeEditRefFromDraft(draft, ref);
+    }
+    function editReferenceKeyAction(event, menu, composing) {
+      if (composing || event.isComposing || event.nativeEvent?.isComposing || event.nativeEvent?.keyCode === 229) return undefined;
+      const { key, ctrlKey, metaKey, shiftKey, altKey } = event;
+      if (key === 'Enter' && (ctrlKey || metaKey) && !shiftKey && !altKey && !(ctrlKey && metaKey)) return 'save';
+      if (ctrlKey || metaKey || shiftKey || altKey) return undefined;
+      if (key === 'Escape') return menu.status !== 'closed' ? 'dismiss' : event.repeat ? 'wait' : 'cancel';
+      if (key === 'Enter' && menu.status === 'loading' && (!menu.items || menu.items.length === 0)) return 'wait';
+      if (menu.status === 'closed' || !Array.isArray(menu.items) || menu.items.length === 0) return undefined;
+      if (key === 'ArrowUp') return 'previous';
+      if (key === 'ArrowDown') return 'next';
+      if (key === 'Enter') return 'pick';
+      if (key === 'Tab') {
+        const active = menu.items[menu.index];
+        return active?.drill === true ? 'drill' : 'pick';
+      }
+      return undefined;
+    }
+
+    function editRefResolveRemote(ctx, name) {
+      if (!ctx || typeof ctx !== 'object') return null;
+      if (typeof ctx.get === 'function') {
+        const colon = ctx.get(`remote:${name}`);
+        if (colon) return colon;
+        const dot = ctx.get(`remote.${name}`);
+        if (dot) return dot;
+        const root = ctx.get('remote');
+        if (root && root[name]) return root[name];
+      }
+      return ctx.remote?.[name] || null;
+    }
+
+    function editRefResolveLocalized(ctx, value) {
+      if (typeof value === 'string') return value;
+      if (!value || typeof value !== 'object') return '';
+      try {
+        if (typeof ctx?.locale?.resolveText === 'function') {
+          const resolved = ctx.locale.resolveText(value);
+          if (typeof resolved === 'string' && resolved) return resolved;
+        }
+      } catch { /* ignore */ }
+      const lang = resolveActiveLocaleCode(ctx);
+      if (typeof value[lang] === 'string' && value[lang]) return value[lang];
+      if (typeof value.zh === 'string' && value.zh) return value.zh;
+      if (typeof value.en === 'string' && value.en) return value.en;
+      for (const v of Object.values(value)) {
+        if (typeof v === 'string' && v) return v;
+      }
+      return '';
+    }
+
+    function editRefLocalizedValues(value) {
+      if (typeof value === 'string') return value ? [value] : [];
+      if (!value || typeof value !== 'object') return [];
+      return Object.values(value).filter((v) => typeof v === 'string' && v);
+    }
+
+    function editRefAbbreviateHome(cwd, home) {
+      if (typeof cwd !== 'string' || !cwd) return '';
+      if (typeof home === 'string' && home && (cwd === home || cwd.startsWith(`${home}/`) || cwd.startsWith(`${home}\\`))) {
+        return `~${cwd.slice(home.length)}`;
+      }
+      return cwd;
+    }
+
+    function editRefRelativeTime(ts, now, translate) {
+      const n = Number(ts);
+      if (!Number.isFinite(n) || n <= 0) return '';
+      const diffSec = Math.max(0, Math.floor((now - n) / 1000));
+      if (diffSec < 60) return translate('edit.refTimeNow');
+      const mins = Math.floor(diffSec / 60);
+      if (mins < 60) return translate('edit.refTimeMinutes').replace('{n}', String(mins));
+      const hours = Math.floor(mins / 60);
+      if (hours < 24) return translate('edit.refTimeHours').replace('{n}', String(hours));
+      const days = Math.floor(hours / 24);
+      if (days < 30) return translate('edit.refTimeDays').replace('{n}', String(days));
+      const months = Math.floor(days / 30);
+      if (months < 12) return translate('edit.refTimeMonths').replace('{n}', String(months));
+      return translate('edit.refTimeYears').replace('{n}', String(Math.floor(days / 365)));
+    }
+
+    function editRefApplyFilter(allItems, filter) {
+      if (filter === 'sessions') return allItems.filter((item) => item.kind === 'session');
+      if (filter === 'files') return allItems.filter((item) => item.kind === 'file');
+      if (filter === 'plugins') return allItems.filter((item) => item.kind === 'plugin');
+      return allItems;
+    }
+
+    function editRefCountItems(allItems) {
+      let sessions = 0;
+      let files = 0;
+      let plugins = 0;
+      for (const item of allItems) {
+        if (item.kind === 'session') sessions += 1;
+        else if (item.kind === 'file') files += 1;
+        else if (item.kind === 'plugin') plugins += 1;
+      }
+      return { all: allItems.length, sessions, files, plugins };
+    }
+    function createEditReferencePicker(ctx, sessionId, publish, options = {}) {
+      const translate = typeof options.translate === 'function' ? options.translate : (key) => key;
+      const isHiddenSideChat = typeof options.isHiddenSideChat === 'function' ? options.isHiddenSideChat : null;
+      const lifetime = new AbortController();
+      let state = CLOSED_EDIT_REFERENCES;
+      let hit = null;
+      let filter = 'all';
+      let activeAbort = null;
+      let requestSeq = 0;
+      let pluginCatalog = null;
+      let pluginCatalogPending = null;
+
+      function show(next) {
+        if (lifetime.signal.aborted || state === next) return;
+        state = next;
+        publish(next);
+      }
+
+      function abortActiveRequest() {
+        if (activeAbort) {
+          try { activeAbort.abort(); } catch { /* ignore */ }
+          activeAbort = null;
+        }
+      }
+
+      function dismiss() {
+        abortActiveRequest();
+        filter = 'all';
+        show(CLOSED_EDIT_REFERENCES);
+      }
+
+      function highlight(index) {
+        if (state.status !== 'closed' && state.items[index] && index !== state.index) {
+          show({ ...state, index });
+        }
+      }
+
+      function setFilter(nextFilter) {
+        if (nextFilter !== 'all' && nextFilter !== 'sessions' && nextFilter !== 'files' && nextFilter !== 'plugins') return;
+        if (filter === nextFilter) return;
+        filter = nextFilter;
+        if (state.status === 'closed') return;
+        const filtered = editRefApplyFilter(state.allItems, filter);
+        show({
+          ...state,
+          filter,
+          items: filtered,
+          index: 0,
+        });
+      }
+
+      async function loadPluginCatalog(pluginManager) {
+        if (pluginCatalog !== null) return pluginCatalog;
+        if (!pluginCatalogPending) {
+          pluginCatalogPending = Promise.resolve(pluginManager.listBundles({}))
+            .then((res) => {
+              if (res?.ok && Array.isArray(res.value)) {
+                pluginCatalog = res.value;
+                return pluginCatalog;
+              }
+              return null;
+            })
+            .catch(() => null)
+            .finally(() => { pluginCatalogPending = null; });
+        }
+        return pluginCatalogPending;
+      }
+
+      async function fetchCandidates(currentHit, signal) {
+        const sessionResolver = editRefResolveRemote(ctx, 'sessionReferenceResolver');
+        const fileRefService = editRefResolveRemote(ctx, 'fileReferences');
+        const pluginManager = editRefResolveRemote(ctx, 'pluginManager');
+        const canSearchSessions = !currentHit.quoted && typeof sessionResolver?.candidates === 'function';
+        const canSearchFiles = typeof fileRefService?.list === 'function';
+        const canSearchPlugins = !currentHit.quoted && typeof pluginManager?.listBundles === 'function';
+
+        if (!canSearchSessions && !canSearchFiles && !canSearchPlugins) {
+          throw new Error('Reference providers unavailable');
+        }
+
+        let attempted = 0;
+        let succeeded = 0;
+
+        const runSessionLookup = async () => {
+          if (!canSearchSessions) return [];
+          attempted += 1;
+          try {
+            const res = await sessionResolver.candidates(sessionId, currentHit.query, signal);
+            if (res?.ok && Array.isArray(res.value)) {
+              succeeded += 1;
+              return res.value;
+            }
+            return [];
+          } catch (err) {
+            if (signal.aborted) throw err;
+            return [];
+          }
+        };
+
+        const runFileLookup = async () => {
+          if (!canSearchFiles) return [];
+          attempted += 1;
+          try {
+            const res = await fileRefService.list(sessionId, currentHit.query, signal);
+            if (res?.ok && Array.isArray(res.value)) {
+              succeeded += 1;
+              return res.value;
+            }
+            return [];
+          } catch (err) {
+            if (signal.aborted) throw err;
+            return [];
+          }
+        };
+
+        const runPluginLookup = async () => {
+          if (!canSearchPlugins) return [];
+          attempted += 1;
+          try {
+            const bundles = await loadPluginCatalog(pluginManager);
+            if (signal.aborted) return [];
+            if (Array.isArray(bundles)) {
+              succeeded += 1;
+              return bundles;
+            }
+            return [];
+          } catch (err) {
+            if (signal.aborted) throw err;
+            return [];
+          }
+        };
+
+        const [sessionRaw, fileRaw, pluginRaw] = await Promise.all([
+          runSessionLookup(),
+          runFileLookup(),
+          runPluginLookup(),
+        ]);
+        if (signal.aborted) return null;
+        if (attempted > 0 && succeeded === 0) {
+          throw new Error('Reference lookup failed');
+        }
+
+        const now = Date.now();
+        const remoteRoot = typeof ctx?.get === 'function' ? ctx.get('remote') : ctx?.remote;
+        const home = remoteRoot?.$host?.home;
+        const listed = ctx?.sessions?.list?.getSnapshot?.()?.byId || {};
+        const workspacesSvc = typeof ctx?.get === 'function' ? (ctx.get('workspaces') || ctx.workspaces) : ctx?.workspaces;
+        const archivedList = workspacesSvc?.list?.getSnapshot?.()?.archivedSessionIds;
+        const archivedIds = new Set(Array.isArray(archivedList) ? archivedList : []);
+
+        const childSessionItems = [];
+        const regularSessionItems = [];
+        for (const cand of sessionRaw) {
+          if (!cand || typeof cand.sessionId !== 'string' || !cand.sessionId || cand.sessionId === sessionId) continue;
+          const summary = listed[cand.sessionId];
+          // Exclude archived sessions and ephemeral side-chat forks so @ menus stay free of closed duplicates.
+          if (archivedIds.has(cand.sessionId) || summary?.archived === true) continue;
+          if (summary?.origin === 'side' || isHiddenSideChat?.(cand.sessionId)) continue;
+          const isChild = summary?.origin === 'subagent' && summary?.parentId === sessionId;
+          const label = editRefCleanLabel(cand.displayTitle ?? cand.label, cand.sessionId);
+          const age = editRefRelativeTime(summary?.updatedAt ?? cand.createdAt, now, translate);
+          const location = cand.sameWorkspace
+            ? ''
+            : (cand.cwd ? editRefAbbreviateHome(cand.cwd, home) : translate('edit.refNoCwd'));
+          const description = [location, age].filter(Boolean).join(' · ');
+          const row = {
+            key: `session:${cand.sessionId}`,
+            kind: 'session',
+            sessionId: cand.sessionId,
+            name: label,
+            label,
+            mention: typeof cand.mention === 'string' && cand.mention ? cand.mention : formatSessionReferenceMention({ sessionId: cand.sessionId, label }),
+            description,
+            section: isChild ? 'subagents' : 'sessions',
+            sectionLabel: translate(isChild ? 'edit.refSectionSubagents' : 'edit.refSectionSessions'),
+            drill: false,
+          };
+          if (isChild) childSessionItems.push(row);
+          else regularSessionItems.push(row);
+        }
+
+        const fileItems = [];
+        for (const cand of fileRaw) {
+          if (!cand || typeof cand.path !== 'string' || !cand.path) continue;
+          const mention = formatEditFileMention(cand, currentHit.quoted);
+          if (!mention) continue;
+          const slash = cand.path.lastIndexOf('/');
+          const base = cand.path.slice(slash + 1);
+          const parent = slash < 0 ? '' : cand.path.slice(0, slash);
+          const isDir = cand.kind === 'directory';
+          fileItems.push({
+            key: `file:${cand.kind}:${cand.path}`,
+            kind: 'file',
+            fileKind: cand.kind === 'directory' ? 'directory' : 'file',
+            path: cand.path,
+            name: isDir ? `${base}/` : base,
+            label: base,
+            mention,
+            description: parent,
+            section: 'files',
+            sectionLabel: translate('edit.refSectionFiles'),
+            drill: isDir,
+          });
+        }
+
+        const needle = currentHit.query.trim().toLowerCase();
+        const pluginItems = pluginRaw
+          .filter((bundle) => bundle && bundle.installed === true && isPluginPackageName(bundle.name))
+          .map((bundle) => {
+            const title = editRefCleanLabel(editRefResolveLocalized(ctx, bundle.meta?.title), bundle.name);
+            const description = editRefResolveLocalized(ctx, bundle.meta?.description) || bundle.description || '';
+            const searchPool = [
+              bundle.name,
+              title,
+              ...editRefLocalizedValues(bundle.meta?.title),
+              ...editRefLocalizedValues(bundle.meta?.description),
+              ...(typeof bundle.description === 'string' && bundle.description ? [bundle.description] : []),
+            ];
+            return { packageName: bundle.name, title, description, searchPool };
+          })
+          .filter((row) => needle === '' || row.searchPool.some((v) => v.toLowerCase().includes(needle)))
+          .sort((a, b) => (
+            Number(b.title.toLowerCase().startsWith(needle)) - Number(a.title.toLowerCase().startsWith(needle))
+            || a.packageName.localeCompare(b.packageName)
+          ))
+          .map((row) => ({
+            key: `plugin:${row.packageName}`,
+            kind: 'plugin',
+            packageName: row.packageName,
+            name: row.title,
+            alias: row.title.toLowerCase() !== row.packageName.toLowerCase() ? row.packageName : '',
+            label: row.title,
+            mention: formatPluginReferenceMention({ packageName: row.packageName, label: row.title }),
+            description: row.description,
+            section: 'plugins',
+            sectionLabel: translate('edit.refSectionPlugins'),
+            drill: false,
+          }));
+
+        const pathFirst = currentHit.quoted || currentHit.query.includes('/') || currentHit.query.startsWith('.');
+        return pathFirst
+          ? [...fileItems, ...childSessionItems, ...regularSessionItems, ...pluginItems]
+          : [...childSessionItems, ...regularSessionItems, ...fileItems, ...pluginItems];
+      }
+
+      return {
+        track(text, caret, end) {
+          if (lifetime.signal.aborted) return null;
+          const next = editReferenceHit(text, caret, end);
+          if (sameEditReferenceHit(next, hit)) return null;
+          hit = next;
+          abortActiveRequest();
+          if (!hit) {
+            filter = 'all';
+            show(CLOSED_EDIT_REFERENCES);
+            return null;
+          }
+
+          const effectiveFilter = hit.quoted ? 'files' : filter;
+
+          const mySeq = ++requestSeq;
+          const reqAbort = new AbortController();
+          activeAbort = reqAbort;
+          const onLifetimeAbort = () => reqAbort.abort();
+          lifetime.signal.addEventListener('abort', onLifetimeAbort, { once: true });
+
+          const keepPrevious = state.status === 'ready' && state.allItems.length > 0;
+          if (keepPrevious) {
+            show({
+              ...state,
+              filter: effectiveFilter,
+              query: hit.query,
+              quoted: hit.quoted,
+              loading: true,
+            });
+          } else {
+            show({
+              status: 'loading',
+              trigger: '@',
+              filter: effectiveFilter,
+              query: hit.query,
+              quoted: hit.quoted,
+              items: [],
+              allItems: [],
+              counts: { all: 0, sessions: 0, files: 0, plugins: 0 },
+              index: 0,
+              loading: true,
+            });
+          }
+
+          const capturedHit = hit;
+          const work = fetchCandidates(capturedHit, reqAbort.signal).then((allItems) => {
+            if (lifetime.signal.aborted || reqAbort.signal.aborted || mySeq !== requestSeq || state.status === 'closed') {
+              return;
+            }
+            const safeAll = Array.isArray(allItems) ? allItems : [];
+            const counts = editRefCountItems(safeAll);
+            const activeFilter = capturedHit.quoted ? 'files' : filter;
+            const filtered = editRefApplyFilter(safeAll, activeFilter);
+            show({
+              status: 'ready',
+              trigger: '@',
+              filter: activeFilter,
+              query: capturedHit.query,
+              quoted: capturedHit.quoted,
+              items: filtered,
+              allItems: safeAll,
+              counts,
+              index: 0,
+              loading: false,
+            });
+          }, () => {
+            if (lifetime.signal.aborted || reqAbort.signal.aborted || mySeq !== requestSeq || state.status === 'closed') {
+              return;
+            }
+            const activeFilter = capturedHit.quoted ? 'files' : filter;
+            show({
+              status: 'error',
+              trigger: '@',
+              filter: activeFilter,
+              query: capturedHit.query,
+              quoted: capturedHit.quoted,
+              items: [],
+              allItems: [],
+              counts: { all: 0, sessions: 0, files: 0, plugins: 0 },
+              index: 0,
+              loading: false,
+            });
+          }).finally(() => {
+            lifetime.signal.removeEventListener('abort', onLifetimeAbort);
+            if (activeAbort === reqAbort) activeAbort = null;
+          });
+          return work;
+        },
+        highlight,
+        setFilter,
+        move(delta) {
+          const n = state.items.length;
+          if (n) highlight((state.index + delta + n) % n);
+        },
+        pick(index, text, caret, end, pickOptions = {}) {
+          if (lifetime.signal.aborted || state.status === 'closed' || !state.items[index]
+            || !sameEditReferenceHit(hit, editReferenceHit(text, caret, end))) {
+            return null;
+          }
+          const item = state.items[index];
+          const action = pickOptions.action || 'pick';
+          const before = text.slice(0, hit.start);
+          const after = text.slice(caret);
+          const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+
+          if (item.kind === 'file' && item.drill && action === 'drill') {
+            const token = `${leadingSpace}${item.mention}`;
+            return {
+              kind: 'drill',
+              text: before + token + after,
+              caret: before.length + token.length,
+            };
+          }
+
+          if (item.kind === 'file') {
+            const token = `${leadingSpace}${item.mention}`;
+            const suffix = after.startsWith(' ') ? after : ` ${after}`;
+            dismiss();
+            return {
+              kind: 'file',
+              text: before + token + suffix,
+              caret: before.length + token.length + 1,
+            };
+          }
+
+          if (item.kind === 'session') {
+            const activeRefs = Array.isArray(pickOptions.activeRefs) ? pickOptions.activeRefs : [];
+            const knownRefs = Array.isArray(pickOptions.knownRefs) ? pickOptions.knownRefs : activeRefs;
+            const activeSessions = activeRefs.filter((ref) => editRefKindOf(ref) === 'session');
+            const alreadyActive = activeSessions.some((ref) => editRefIdOf(ref) === item.sessionId);
+            if (!alreadyActive && activeSessions.length >= MAX_EDIT_SESSION_REFERENCES) {
+              return { kind: 'limit-exceeded', refKind: 'session', max: MAX_EDIT_SESSION_REFERENCES };
+            }
+            const ref = allocateSessionRefLabel(knownRefs, item.sessionId, item.label, item.mention);
+            const token = `${leadingSpace}@${ref.label}`;
+            const suffix = after.startsWith(' ') ? after : ` ${after}`;
+            dismiss();
+            return {
+              kind: 'session',
+              ref,
+              text: before + token + suffix,
+              caret: before.length + token.length + 1,
+            };
+          }
+
+          if (item.kind === 'plugin') {
+            const activeRefs = Array.isArray(pickOptions.activeRefs) ? pickOptions.activeRefs : [];
+            const knownRefs = Array.isArray(pickOptions.knownRefs) ? pickOptions.knownRefs : activeRefs;
+            const activePlugins = activeRefs.filter((ref) => editRefKindOf(ref) === 'plugin');
+            const alreadyActive = activePlugins.some((ref) => editRefIdOf(ref) === item.packageName);
+            if (!alreadyActive && activePlugins.length >= MAX_EDIT_PLUGIN_REFERENCES) {
+              return { kind: 'limit-exceeded', refKind: 'plugin', max: MAX_EDIT_PLUGIN_REFERENCES };
+            }
+            const ref = allocatePluginRefLabel(knownRefs, item.packageName, item.label, item.mention);
+            const token = `${leadingSpace}@${ref.label}`;
+            const suffix = after.startsWith(' ') ? after : ` ${after}`;
+            dismiss();
+            return {
+              kind: 'plugin',
+              ref,
+              text: before + token + suffix,
+              caret: before.length + token.length + 1,
+            };
+          }
+
+          return null;
+        },
+        dismiss,
+        dispose() {
+          abortActiveRequest();
+          lifetime.abort();
+        },
+      };
+    }
+
     // ---- src/client/editable-user-node.js ----
     const ACCEPTED_IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     function inferEditableImageMediaType(file) {
@@ -10990,6 +12319,21 @@ window.__ModuleLoader__.load({
         }
       }
       return Boolean(transfer.files && transfer.files.length > 0);
+    }
+
+    function hasSessionInTransfer(transfer) {
+      if (!transfer || typeof transfer !== 'object') return false;
+      const types = transfer.types;
+      if (types) {
+        if (typeof types.includes === 'function' && types.includes(SESSION_DRAG_MIME)) return true;
+        if (typeof types.contains === 'function' && types.contains(SESSION_DRAG_MIME)) return true;
+        if (typeof types.length === 'number') {
+          for (let i = 0; i < types.length; i += 1) {
+            if (types[i] === SESSION_DRAG_MIME) return true;
+          }
+        }
+      }
+      return false;
     }
 
     function formatAttachmentBytes(bytes) {
@@ -11091,19 +12435,21 @@ window.__ModuleLoader__.load({
 
     const SKILL_MENU_MIN_BELOW = 190;
     const SKILL_MENU_MAX_HEIGHT = 240;
+    const REF_MENU_MAX_HEIGHT = 300;
     const SKILL_MENU_GAP = 6;
-    function computeSkillMenuLayout(editorRect, viewport) {
+    function computeSkillMenuLayout(editorRect, viewport, options = {}) {
       if (!editorRect || !viewport) return null;
       const viewTop = Number.isFinite(viewport.top) ? viewport.top : 56;
       const viewBottom = Number.isFinite(viewport.bottom) ? viewport.bottom : (viewport.height || 768);
       const viewHeight = Number.isFinite(viewport.height) ? viewport.height : 768;
       const viewWidth = Number.isFinite(viewport.width) ? viewport.width : 1024;
+      const heightCap = Number.isFinite(options?.maxHeight) ? options.maxHeight : SKILL_MENU_MAX_HEIGHT;
 
       const spaceBelow = Math.max(0, viewBottom - editorRect.bottom - SKILL_MENU_GAP - 8);
       const spaceAbove = Math.max(0, editorRect.top - viewTop - SKILL_MENU_GAP - 8);
       const placement = spaceBelow < SKILL_MENU_MIN_BELOW && spaceAbove >= spaceBelow ? 'top' : 'bottom';
       const available = placement === 'top' ? spaceAbove : spaceBelow;
-      const maxHeight = Math.min(SKILL_MENU_MAX_HEIGHT, Math.max(96, Math.floor(available)));
+      const maxHeight = Math.min(heightCap, Math.max(96, Math.floor(available)));
       const width = Math.max(220, Math.min(editorRect.width || 420, viewWidth - 24));
       const left = Math.max(12, Math.min(editorRect.left || 12, viewWidth - width - 12));
 
@@ -11581,8 +12927,122 @@ window.__ModuleLoader__.load({
           portaledCard);
       }
 
+      function ReferenceKindIcon({ kind, fileKind }) {
+        if (kind === 'session') {
+          return h('svg', {
+            className: 'dsh-side-user-ref-icon',
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.45,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 3.4h10a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H6.4L3 14V4.6a1.2 1.2 0 0 1 1.2-1.2Z' }),
+          h('line', { x1: 5.5, y1: 6.4, x2: 10.5, y2: 6.4 }),
+          h('line', { x1: 5.5, y1: 8.9, x2: 8.8, y2: 8.9 }));
+        }
+        if (kind === 'plugin') {
+          return h('svg', {
+            className: 'dsh-side-user-ref-icon',
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.45,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M8 2.2 13 5v6l-5 2.8L3 11V5l5-2.8Z' }),
+          h('path', { d: 'M8 7.8 13 5M8 7.8 3 5M8 7.8v6' }));
+        }
+        if (fileKind === 'directory') {
+          return h('svg', {
+            className: 'dsh-side-user-ref-icon',
+            viewBox: '0 0 16 16',
+            width: 14,
+            height: 14,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.45,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M2.2 4.2a1 1 0 0 1 1-1h3l1.3 1.4h5.3a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4.2Z' }));
+        }
+        return h('svg', {
+          className: 'dsh-side-user-ref-icon',
+          viewBox: '0 0 16 16',
+          width: 14,
+          height: 14,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.45,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        h('path', { d: 'M4 2.2h5.2L12.8 5.8V13a.8.8 0 0 1-.8.8H4a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z' }),
+        h('path', { d: 'M9 2.3V6h3.7' }));
+      }
+
+      function EditableSessionRefsRow({ refs, disabled, onRemove }) {
+        if (!Array.isArray(refs) || refs.length === 0) return null;
+        return h('div', {
+          className: 'dsh-side-edit-refs',
+          'data-dsh-side-ui': 'edit-session-refs',
+          role: 'group',
+          'aria-label': translate('edit.referencedSessions'),
+        }, refs.map((ref) => {
+          const isPlugin = ref.kind === 'plugin' || (Boolean(ref.packageName) && !ref.sessionId);
+          const refId = isPlugin ? (ref.packageName || ref.id) : (ref.sessionId || ref.id);
+          const refKey = `${isPlugin ? 'plugin' : 'session'}:${refId}`;
+          const removeLabel = formatLocaleTemplate(
+            translate(isPlugin ? 'edit.removePluginRef' : 'edit.removeSessionRef'),
+            { name: ref.label },
+          );
+          const tooltip = isPlugin ? `@${ref.label} (${refId})` : `@${ref.label}`;
+          return h('span', {
+            key: refKey,
+            className: `dsh-side-edit-ref-chip${isPlugin ? ' dsh-side-edit-ref-chip--plugin' : ''}`,
+            'data-dsh-side-edit-ref': refId,
+            'data-dsh-side-edit-ref-kind': isPlugin ? 'plugin' : 'session',
+            title: tooltip,
+          },
+          h(ReferenceKindIcon, { kind: isPlugin ? 'plugin' : 'session' }),
+          h('span', { className: 'dsh-side-edit-ref-label' }, ref.label),
+          h('button', {
+            type: 'button',
+            className: 'dsh-side-edit-ref-remove',
+            disabled,
+            title: translate(isPlugin ? 'edit.removePluginRefTooltip' : 'edit.removeSessionRefTooltip'),
+            'aria-label': removeLabel,
+            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+            onClick: () => onRemove?.(ref),
+          },
+          h('svg', {
+            viewBox: '0 0 12 12',
+            width: 10,
+            height: 10,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 3l6 6M9 3l-6 6' }))));
+        }));
+      }
+
       function SkillEditorTextarea({
         sessionId, draft, keptImages, attachments, editNotes, loadImage,
+        sessionRefs, knownSessionRefs, onRememberSessionRef, onRemoveSessionRef, onReportError,
         onRemoveImage, onRemoveAttachment, onAddFiles, onRemoveAllNotes, onRemoveNote, onUpdateNoteComment,
         onChange, onCancel, onSave, disabled, canSave, error,
         diskChanges, notifyLlm, onToggleNotify,
@@ -11592,25 +13052,50 @@ window.__ModuleLoader__.load({
         const fileInputRef = React.useRef(null);
         const listRef = React.useRef(null);
         const pickerRef = React.useRef(null);
+        const refPickerRef = React.useRef(null);
         const dragDepthRef = React.useRef(0);
         const composing = React.useRef(false);
         const lastSelection = React.useRef(null);
         const pendingCaret = React.useRef(null);
         const [menu, setMenu] = React.useState({ status: 'closed', items: [], index: 0 });
-        const [dragActive, setDragActive] = React.useState(false);
+        const [refMenu, setRefMenu] = React.useState({
+          status: 'closed',
+          trigger: '@',
+          filter: 'all',
+          query: '',
+          quoted: false,
+          items: [],
+          allItems: [],
+          counts: { all: 0, sessions: 0, files: 0, plugins: 0 },
+          index: 0,
+          loading: false,
+        });
+        const [dragMode, setDragMode] = React.useState('');
         const [menuLayout, setMenuLayout] = React.useState(null);
         const listId = `dsh-side-edit-skills-${React.useId()}`;
+        const refListId = `${listId}-refs`;
         const hintId = `${listId}-hint`;
-        const hasOptions = menu.status === 'ready' && menu.items.length > 0;
-        const statusKey = menu.status === 'loading' ? 'edit.skillLoading'
+        const hasSkillOptions = menu.status === 'ready' && menu.items.length > 0;
+        const skillStatusKey = menu.status === 'loading' ? 'edit.skillLoading'
           : menu.status === 'error' ? 'edit.skillError'
-            : menu.status === 'ready' && !hasOptions ? 'edit.skillEmpty' : null;
-        const menuOpen = hasOptions || Boolean(statusKey);
+            : menu.status === 'ready' && !hasSkillOptions ? 'edit.skillEmpty' : null;
+        const skillMenuOpen = hasSkillOptions || Boolean(skillStatusKey);
+
+        const hasRefOptions = refMenu.status !== 'closed' && Array.isArray(refMenu.items) && refMenu.items.length > 0;
+        const refStatusKey = refMenu.status === 'loading' && !hasRefOptions ? 'edit.refLoading'
+          : refMenu.status === 'error' ? 'edit.refError'
+            : refMenu.status === 'ready' && !hasRefOptions ? 'edit.refEmpty' : null;
+        const refMenuOpen = refMenu.status !== 'closed' && (hasRefOptions || Boolean(refStatusKey));
+        const activeTrigger = refMenuOpen ? '@' : (skillMenuOpen ? '/' : null);
+        const menuOpen = Boolean(activeTrigger);
+        const dragActive = Boolean(dragMode);
 
         const attachmentList = Array.isArray(attachments)
           ? attachments
           : (Array.isArray(keptImages) ? keptImages.map((item) => ({ ...item, kind: 'image', source: 'existing' })) : []);
         const removeAttachment = onRemoveAttachment || onRemoveImage;
+        const activeSessionRefList = Array.isArray(sessionRefs) ? sessionRefs : [];
+        const knownSessionRefList = Array.isArray(knownSessionRefs) ? knownSessionRefs : activeSessionRefList;
 
         function placeCaret(el, caret) {
           // Focus/selection changes made by the editor itself must not open suggestions.
@@ -11621,33 +13106,54 @@ window.__ModuleLoader__.load({
 
         React.useLayoutEffect(() => {
           const picker = createEditSkillPicker(ctx, sessionId, setMenu);
+          const refPicker = createEditReferencePicker(ctx, sessionId, setRefMenu, {
+            translate,
+            isHiddenSideChat: (sid) => controller.isKnownSideChat(sid),
+          });
           pickerRef.current = picker;
+          refPickerRef.current = refPicker;
           const el = textareaRef.current;
           placeCaret(el, el.value.length);
           return () => {
             picker.dispose();
             pickerRef.current = null;
+            refPicker.dispose();
+            refPickerRef.current = null;
           };
         }, [sessionId]);
 
         React.useLayoutEffect(() => {
           // Wait for React to commit the picked text before restoring its insertion point.
           if (pendingCaret.current !== null) {
-            placeCaret(textareaRef.current, pendingCaret.current);
+            const req = typeof pendingCaret.current === 'number'
+              ? { caret: pendingCaret.current, retrack: false }
+              : pendingCaret.current;
             pendingCaret.current = null;
+            const el = textareaRef.current;
+            if (el) {
+              if (req.retrack) {
+                lastSelection.current = null;
+                el.focus({ preventScroll: true });
+                el.setSelectionRange(req.caret, req.caret);
+                trackSelection(el);
+              } else {
+                placeCaret(el, req.caret);
+              }
+            }
           }
-        }, [draft, menu.status]);
+        }, [draft, menu.status, refMenu.status]);
 
         React.useLayoutEffect(() => {
           const list = listRef.current;
-          const row = list?.children[menu.index];
+          if (!list) return;
+          const row = list.querySelector('[aria-selected="true"]') || list.children[activeTrigger === '@' ? refMenu.index : menu.index];
           if (!row) return;
           // Scroll only this list, never the conversation containing it.
           const top = row.offsetTop;
           const bottom = top + row.offsetHeight;
           if (top < list.scrollTop) list.scrollTop = top;
           else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
-        }, [menu.items, menu.index]);
+        }, [activeTrigger, menu.items, menu.index, refMenu.items, refMenu.index]);
 
         React.useLayoutEffect(() => {
           if (!menuOpen) {
@@ -11659,7 +13165,11 @@ window.__ModuleLoader__.load({
             if (!el || typeof el.getBoundingClientRect !== 'function') return;
             const rect = el.getBoundingClientRect();
             const viewport = measureSkillMenuViewport(el);
-            setMenuLayout(computeSkillMenuLayout(rect, viewport));
+            setMenuLayout(computeSkillMenuLayout(
+              rect,
+              viewport,
+              activeTrigger === '@' ? { maxHeight: REF_MENU_MAX_HEIGHT } : undefined,
+            ));
           };
           measure();
           if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
@@ -11669,13 +13179,20 @@ window.__ModuleLoader__.load({
             window.removeEventListener('resize', measure);
             document.removeEventListener('scroll', measure, true);
           };
-        }, [menuOpen, draft, menu.items.length]);
+        }, [menuOpen, activeTrigger, draft, menu.items.length, refMenu.items.length, refMenu.filter]);
+
         function trackSelection(el) {
           if (disabled || composing.current || !el.matches(':focus')) return;
           const { value: text, selectionStart: start, selectionEnd: end } = el;
           const last = lastSelection.current;
           if (last && last.text === text && last.start === start && last.end === end) return;
           lastSelection.current = { text, start, end };
+          if (editReferenceHit(text, start, end)) {
+            pickerRef.current?.dismiss();
+            refPickerRef.current?.track(text, start, end);
+            return;
+          }
+          refPickerRef.current?.track(text, start, end);
           pickerRef.current?.track(text, start, end);
         }
 
@@ -11684,19 +13201,112 @@ window.__ModuleLoader__.load({
           if (!el || disabled || composing.current) return false;
           const result = pickerRef.current?.pick(index, el.value, el.selectionStart, el.selectionEnd);
           if (!result) return false;
-          pendingCaret.current = result.caret;
+          pendingCaret.current = { caret: result.caret, retrack: false };
           onChange(result.text);
           return true;
+        }
+
+        function pickReference(index, action = 'pick') {
+          const el = textareaRef.current;
+          if (!el || disabled || composing.current) return false;
+          const result = refPickerRef.current?.pick(index, el.value, el.selectionStart, el.selectionEnd, {
+            action,
+            activeRefs: activeSessionRefList,
+            knownRefs: knownSessionRefList,
+          });
+          if (!result) return false;
+          if (result.kind === 'limit-exceeded') {
+            const key = result.refKind === 'plugin' ? 'edit.refPluginLimitError' : 'edit.refLimitError';
+            onReportError?.(formatLocaleTemplate(translate(key), { max: result.max }));
+            return true;
+          }
+          if ((result.kind === 'session' || result.kind === 'plugin') && result.ref) {
+            onRememberSessionRef?.(result.ref);
+          }
+          pendingCaret.current = {
+            caret: result.caret,
+            retrack: result.kind === 'drill',
+          };
+          onChange(result.text);
+          return true;
+        }
+
+        function insertDroppedSession(draggedId) {
+          if (!draggedId || disabled) return;
+          if (draggedId === sessionId) {
+            onReportError?.(translate('edit.refSelfError'));
+            return;
+          }
+          const activeSessions = activeSessionRefList.filter((ref) => ref && ref.kind !== 'plugin' && !ref.packageName);
+          const alreadyActive = activeSessions.some((ref) => ref.sessionId === draggedId);
+          if (!alreadyActive && activeSessions.length >= MAX_EDIT_SESSION_REFERENCES) {
+            onReportError?.(formatLocaleTemplate(translate('edit.refLimitError'), { max: MAX_EDIT_SESSION_REFERENCES }));
+            return;
+          }
+          const summary = ctx?.sessions?.list?.getSnapshot?.()?.byId?.[draggedId];
+          const ref = allocateSessionRefLabel(knownSessionRefList, draggedId, summary?.title || draggedId);
+          onRememberSessionRef?.(ref);
+          const el = textareaRef.current;
+          const text = el ? el.value : draft;
+          const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+          const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+          const before = text.slice(0, start);
+          const after = text.slice(end);
+          const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+          const token = `${leadingSpace}@${ref.label}`;
+          const suffix = after.startsWith(' ') ? after : ` ${after}`;
+          pendingCaret.current = { caret: before.length + token.length + 1, retrack: false };
+          onChange(before + token + suffix);
+        }
+
+        function triggerReferencePickerFromToolbar() {
+          if (disabled) return;
+          const el = textareaRef.current;
+          if (!el) return;
+          const text = el.value;
+          const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+          const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+          if (editReferenceHit(text, start, end)) {
+            lastSelection.current = null;
+            el.focus({ preventScroll: true });
+            trackSelection(el);
+            return;
+          }
+          const before = text.slice(0, start);
+          const after = text.slice(end);
+          const leadingSpace = before && !/\s$/.test(before) ? ' ' : '';
+          const insertion = `${leadingSpace}@`;
+          const nextText = before + insertion + after;
+          const nextCaret = before.length + insertion.length;
+          pendingCaret.current = { caret: nextCaret, retrack: true };
+          onChange(nextText);
         }
 
         function save() {
           if (disabled || composing.current || !canSave) return;
           pickerRef.current?.dismiss();
+          refPickerRef.current?.dismiss();
           void onSave();
         }
 
         function handleKeyDown(e) {
           if (disabled) return;
+          if (refMenu.status !== 'closed') {
+            switch (editReferenceKeyAction(e, refMenu, composing.current)) {
+              case 'save': save(); break;
+              case 'cancel': onCancel(); break;
+              case 'dismiss': refPickerRef.current?.dismiss(); break;
+              case 'previous': refPickerRef.current?.move(-1); break;
+              case 'next': refPickerRef.current?.move(1); break;
+              case 'drill': if (!pickReference(refMenu.index, 'drill')) return; break;
+              case 'pick': if (!pickReference(refMenu.index, 'pick')) return; break;
+              case 'wait': break;
+              default: return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+          }
           switch (editSkillKeyAction(e, menu, composing.current)) {
             case 'save': save(); break;
             case 'cancel': onCancel(); break;
@@ -11721,16 +13331,20 @@ window.__ModuleLoader__.load({
         }
 
         function handleDragEnter(e) {
-          if (disabled || typeof onAddFiles !== 'function') return;
-          if (!hasFilesInTransfer(e.dataTransfer)) return;
+          if (disabled) return;
+          const isSession = hasSessionInTransfer(e.dataTransfer);
+          const isFiles = typeof onAddFiles === 'function' && hasFilesInTransfer(e.dataTransfer);
+          if (!isSession && !isFiles) return;
           e.preventDefault();
           dragDepthRef.current += 1;
-          setDragActive(true);
+          setDragMode(isSession ? 'session' : 'files');
         }
 
         function handleDragOver(e) {
-          if (disabled || typeof onAddFiles !== 'function') return;
-          if (!hasFilesInTransfer(e.dataTransfer)) return;
+          if (disabled) return;
+          const isSession = hasSessionInTransfer(e.dataTransfer);
+          const isFiles = typeof onAddFiles === 'function' && hasFilesInTransfer(e.dataTransfer);
+          if (!isSession && !isFiles) return;
           e.preventDefault();
           if (e.dataTransfer) {
             try { e.dataTransfer.dropEffect = 'copy'; } catch { /* ignore */ }
@@ -11742,14 +13356,24 @@ window.__ModuleLoader__.load({
           e.preventDefault();
           dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
           if (dragDepthRef.current === 0) {
-            setDragActive(false);
+            setDragMode('');
           }
         }
 
         function handleDrop(e) {
           dragDepthRef.current = 0;
-          setDragActive(false);
-          if (disabled || typeof onAddFiles !== 'function') return;
+          setDragMode('');
+          if (disabled) return;
+          const draggedSessionId = typeof e.dataTransfer?.getData === 'function'
+            ? e.dataTransfer.getData(SESSION_DRAG_MIME)
+            : '';
+          if (draggedSessionId) {
+            e.preventDefault();
+            e.stopPropagation();
+            insertDroppedSession(draggedSessionId);
+            return;
+          }
+          if (typeof onAddFiles !== 'function') return;
           const { files, skippedDirectories } = extractFilesFromDataTransfer(e.dataTransfer);
           if (files.length === 0 && skippedDirectories === 0) return;
           e.preventDefault();
@@ -11768,49 +13392,170 @@ window.__ModuleLoader__.load({
           textareaRef.current?.focus({ preventScroll: true });
         }
 
-        const skillPopoverContent = menuOpen
-          ? h('div', {
-            className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
-            'data-dsh-side-ui': 'edit-skill-popover',
-            'data-placement': menuLayout?.placement || 'bottom',
-            style: menuLayout
-              ? {
-                position: 'fixed',
-                left: `${menuLayout.left}px`,
-                width: `${menuLayout.width}px`,
-                ...(menuLayout.placement === 'top'
-                  ? { bottom: `${menuLayout.bottom}px` }
-                  : { top: `${menuLayout.top}px` }),
-              }
-              : undefined,
-          },
-          statusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(statusKey)) : null,
-          hasOptions ? h('div', {
-            ref: listRef,
-            id: listId,
-            className: 'dsh-side-user-skill-list',
-            style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
-            role: 'listbox',
-            'aria-label': translate('edit.skillList'),
-          }, menu.items.map((item, index) => h('div', {
-            key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
-            role: 'option', 'aria-selected': index === menu.index,
-            onMouseMove: () => { if (index !== menu.index) pickerRef.current?.highlight(index); },
-            // Keep the textarea's focus and live selection through the ensuing click.
-            onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
-            onClick: () => pick(index),
-          }, `/${item.name}`, item.description ? h('span', {
-            className: 'dsh-side-user-skill-description', title: item.description,
-          }, item.description) : null))) : null)
-          : null;
+        const popoverStyle = menuLayout
+          ? {
+            position: 'fixed',
+            left: `${menuLayout.left}px`,
+            width: `${menuLayout.width}px`,
+            ...(menuLayout.placement === 'top'
+              ? { bottom: `${menuLayout.bottom}px` }
+              : { top: `${menuLayout.top}px` }),
+          }
+          : undefined;
 
-        const renderedSkillPopover = skillPopoverContent
+        const refCounts = refMenu.counts || { all: 0, sessions: 0, files: 0, plugins: 0 };
+        const showRefTabs = !refMenu.quoted && (refCounts.sessions > 0 || refCounts.files > 0 || refCounts.plugins > 0);
+        const refListMaxHeight = menuLayout
+          ? Math.max(88, menuLayout.maxHeight - (showRefTabs ? 34 : 0))
+          : undefined;
+        const refTabs = [
+          { key: 'all', label: translate('edit.refTabAll'), count: refCounts.all },
+          { key: 'sessions', label: translate('edit.refTabSessions'), count: refCounts.sessions },
+          { key: 'files', label: translate('edit.refTabFiles'), count: refCounts.files },
+          ...(refCounts.plugins > 0 || refMenu.filter === 'plugins'
+            ? [{ key: 'plugins', label: translate('edit.refTabPlugins'), count: refCounts.plugins }]
+            : []),
+        ];
+
+        const popoverContent = activeTrigger === '@'
+          ? h('div', {
+            className: `dsh-side-user-skill-popover dsh-side-user-ref-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+            'data-dsh-side-ui': 'edit-reference-popover',
+            'data-placement': menuLayout?.placement || 'bottom',
+            style: popoverStyle,
+          },
+          showRefTabs
+            ? h('div', { className: 'dsh-side-user-ref-tabs', role: 'tablist', 'aria-label': translate('edit.refList') },
+              refTabs.map((tab) => h('button', {
+                key: tab.key,
+                type: 'button',
+                role: 'tab',
+                'aria-selected': refMenu.filter === tab.key,
+                className: `dsh-side-user-ref-tab${refMenu.filter === tab.key ? ' dsh-side-user-ref-tab--active' : ''}`,
+                onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+                onClick: () => refPickerRef.current?.setFilter(tab.key),
+              },
+              h('span', null, tab.label),
+              h('span', { className: 'dsh-side-user-ref-tab-count' }, String(tab.count)))))
+            : null,
+          refStatusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(refStatusKey)) : null,
+          hasRefOptions
+            ? h('div', {
+              ref: listRef,
+              id: refListId,
+              className: 'dsh-side-user-skill-list dsh-side-user-ref-list',
+              style: refListMaxHeight ? { maxHeight: `${refListMaxHeight}px` } : undefined,
+              role: 'listbox',
+              'aria-label': translate('edit.refList'),
+            }, refMenu.items.map((item, index) => {
+              const prev = index > 0 ? refMenu.items[index - 1] : null;
+              const showSection = refMenu.filter === 'all' && item.sectionLabel && item.section !== prev?.section;
+              const selected = index === refMenu.index;
+              return h(React.Fragment, { key: item.key },
+                showSection
+                  ? h('div', { className: 'dsh-side-user-ref-section', role: 'presentation' }, item.sectionLabel)
+                  : null,
+                h('div', {
+                  id: `${refListId}-${index}`,
+                  'data-option-index': String(index),
+                  className: 'dsh-side-user-skill-option dsh-side-user-ref-option',
+                  role: 'option',
+                  'aria-selected': selected,
+                  onMouseMove: () => { if (!selected) refPickerRef.current?.highlight(index); },
+                  onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+                  onClick: () => pickReference(index, 'pick'),
+                },
+                h(ReferenceKindIcon, { kind: item.kind, fileKind: item.fileKind }),
+                h('span', { className: 'dsh-side-user-ref-name', title: item.name }, item.name),
+                item.alias
+                  ? h('span', { className: 'dsh-side-user-ref-alias', title: item.alias }, item.alias)
+                  : null,
+                item.description
+                  ? h('span', { className: 'dsh-side-user-ref-meta', title: item.description }, item.description)
+                  : null,
+                item.drill
+                  ? h('span', { className: 'dsh-side-user-ref-drill-wrap' },
+                    h('kbd', { className: 'dsh-side-user-ref-drill-key', 'aria-hidden': 'true' }, 'Tab'),
+                    h('button', {
+                      type: 'button',
+                      className: 'dsh-side-user-ref-drill-btn',
+                      title: translate('edit.refDrillTooltip'),
+                      'aria-label': translate('edit.refDrillTooltip'),
+                      onPointerDown: (e) => {
+                        if (e.button === 0) e.preventDefault();
+                        e.stopPropagation();
+                      },
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        pickReference(index, 'drill');
+                      },
+                    },
+                    h('svg', {
+                      viewBox: '0 0 12 12',
+                      width: 11,
+                      height: 11,
+                      fill: 'none',
+                      stroke: 'currentColor',
+                      strokeWidth: 1.6,
+                      strokeLinecap: 'round',
+                      strokeLinejoin: 'round',
+                      'aria-hidden': 'true',
+                    },
+                    h('path', { d: 'M4.5 2.5 8 6l-3.5 3.5' }))))
+                  : null));
+            }))
+            : null)
+          : (activeTrigger === '/'
+            ? h('div', {
+              className: `dsh-side-user-skill-popover${menuLayout ? ` dsh-side-user-skill-popover--${menuLayout.placement}` : ''}`,
+              'data-dsh-side-ui': 'edit-skill-popover',
+              'data-placement': menuLayout?.placement || 'bottom',
+              style: popoverStyle,
+            },
+            skillStatusKey ? h('div', { className: 'dsh-side-user-skill-status', role: 'status' }, translate(skillStatusKey)) : null,
+            hasSkillOptions ? h('div', {
+              ref: listRef,
+              id: listId,
+              className: 'dsh-side-user-skill-list',
+              style: menuLayout ? { maxHeight: `${menuLayout.maxHeight}px` } : undefined,
+              role: 'listbox',
+              'aria-label': translate('edit.skillList'),
+            }, menu.items.map((item, index) => {
+              const isUserOnly = item.modelInvocable === false;
+              const descText = isUserOnly
+                ? (item.description ? `${translate('edit.skillUserOnly')} · ${item.description}` : translate('edit.skillUserOnly'))
+                : (item.description || '');
+              return h('div', {
+                key: item.name, id: `${listId}-${index}`, className: 'dsh-side-user-skill-option',
+                role: 'option', 'aria-selected': index === menu.index,
+                onMouseMove: () => { if (index !== menu.index) pickerRef.current?.highlight(index); },
+                // Keep the textarea's focus and live selection through the ensuing click.
+                onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+                onClick: () => pick(index),
+              },
+              h('div', { className: 'dsh-side-user-skill-head' },
+                h('span', null, `/${item.name}`),
+                isUserOnly ? h('span', { className: 'dsh-side-user-skill-badge' }, translate('edit.skillUserOnly')) : null),
+              item.description
+                ? h('span', { className: 'dsh-side-user-skill-description', title: descText }, item.description)
+                : null);
+            })) : null)
+            : null);
+
+        const renderedPopover = popoverContent
           && menuLayout
           && ReactDOM
           && typeof ReactDOM.createPortal === 'function'
           && typeof document !== 'undefined'
-          ? ReactDOM.createPortal(skillPopoverContent, document.body)
-          : skillPopoverContent;
+          ? ReactDOM.createPortal(popoverContent, document.body)
+          : popoverContent;
+
+        const activeControlsId = activeTrigger === '@'
+          ? (hasRefOptions ? refListId : undefined)
+          : (hasSkillOptions ? listId : undefined);
+        const activeDescendantId = activeTrigger === '@'
+          ? (hasRefOptions ? `${refListId}-${refMenu.index}` : undefined)
+          : (hasSkillOptions ? `${listId}-${menu.index}` : undefined);
 
         return h('div', {
           ref: editorRef,
@@ -11831,7 +13576,8 @@ window.__ModuleLoader__.load({
           onChange: handleFileInputChange,
         }),
         dragActive
-          ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' }, translate('edit.dropHint'))
+          ? h('div', { className: 'dsh-side-edit-drop-banner', role: 'status' },
+            translate(dragMode === 'session' ? 'edit.dropSessionHint' : 'edit.dropHint'))
           : null,
         editNotes && Array.isArray(editNotes.items) && editNotes.items.length > 0
           ? h(EditableNotesCapsule, {
@@ -11842,6 +13588,11 @@ window.__ModuleLoader__.load({
             onUpdateComment: onUpdateNoteComment,
           })
           : null,
+        h(EditableSessionRefsRow, {
+          refs: activeSessionRefList,
+          disabled,
+          onRemove: onRemoveSessionRef,
+        }),
         attachmentList.length > 0
           ? h('div', {
             className: 'dsh-side-edit-images',
@@ -11874,8 +13625,8 @@ window.__ModuleLoader__.load({
           'aria-label': translate('edit.messageLabel'),
           'aria-autocomplete': 'list',
           'aria-haspopup': 'listbox',
-          'aria-controls': hasOptions ? listId : undefined,
-          'aria-activedescendant': hasOptions ? `${listId}-${menu.index}` : undefined,
+          'aria-controls': activeControlsId,
+          'aria-activedescendant': activeDescendantId,
           'aria-describedby': hintId,
           onChange: (e) => {
             onChange(e.currentTarget.value);
@@ -11885,12 +13636,16 @@ window.__ModuleLoader__.load({
           onCompositionStart: () => {
             composing.current = true;
             pickerRef.current?.dismiss();
+            refPickerRef.current?.dismiss();
           },
           onCompositionEnd: (e) => {
             composing.current = false;
             trackSelection(e.currentTarget);
           },
-          onBlur: () => pickerRef.current?.dismiss(),
+          onBlur: () => {
+            pickerRef.current?.dismiss();
+            refPickerRef.current?.dismiss();
+          },
           onKeyDown: handleKeyDown,
         }),
         error ? h('div', { className: 'dsh-side-error', role: 'alert' }, error) : null,
@@ -11926,6 +13681,17 @@ window.__ModuleLoader__.load({
             },
             h('path', { d: 'M13.2 7.4 7.9 12.7a3.4 3.4 0 0 1-4.8-4.8l5.7-5.7a2.2 2.2 0 1 1 3.1 3.1L6.2 11a1 1 0 0 1-1.4-1.4l4.9-4.9' })),
             h('span', null, translate('edit.addAttachment'))),
+            h('button', {
+              type: 'button',
+              className: 'dsh-side-edit-attach-btn',
+              disabled,
+              title: translate('edit.addReferenceTooltip'),
+              'aria-label': translate('edit.addReferenceTooltip'),
+              onPointerDown: (e) => { if (e.button === 0) e.preventDefault(); },
+              onClick: triggerReferencePickerFromToolbar,
+            },
+            h('span', { className: 'dsh-side-edit-at-glyph', 'aria-hidden': 'true' }, '@'),
+            h('span', null, translate('edit.addReference'))),
             h('span', { id: hintId, className: 'dsh-side-user-editor-hint' }, translate('edit.skillHint'))),
           h('div', { className: 'dsh-side-user-editor-actions' },
             h('button', {
@@ -11935,7 +13701,7 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'dsh-side-btn dsh-side-btn--primary',
               disabled: disabled || !canSave, onClick: save,
             }, disabled ? translate('edit.sending') : translate('edit.saveAndSend')))),
-        renderedSkillPopover);
+        renderedPopover);
       }
 
       return React.memo(function EditableUserMessageNodeView({
@@ -11966,6 +13732,7 @@ window.__ModuleLoader__.load({
         const [draft, setDraft] = React.useState('');
         const [editNotes, setEditNotes] = React.useState(null);
         const [editAttachments, setEditAttachments] = React.useState([]);
+        const [knownSessionRefs, setKnownSessionRefs] = React.useState([]);
         const [busy, setBusy] = React.useState(false);
         const [error, setError] = React.useState('');
         const [copied, setCopied] = React.useState(false);
@@ -12037,6 +13804,10 @@ window.__ModuleLoader__.load({
           ...(data.referenceLabels === undefined ? {} : { sessionLabels: data.referenceLabels }),
           ...(data.skillNames === undefined ? {} : { skillNames: data.skillNames }),
         }), [data.referenceLabels, data.skillNames]);
+        const activeSessionRefs = React.useMemo(
+          () => findActiveEditSessionRefs(draft, knownSessionRefs, sessionId),
+          [draft, knownSessionRefs, sessionId],
+        );
 
         const startEditing = () => {
           if (running) {
@@ -12046,8 +13817,11 @@ window.__ModuleLoader__.load({
           revokeAllObjectUrls();
           const raw = parts.text || '';
           const extracted = extractEditableNotesBlock(raw);
+          const targetSeq = typeof data.seq === 'number' ? data.seq : (typeof node?.anchorSeq === 'number' ? node.anchorSeq : undefined);
+          const restoredRefs = extractInitialEditSessionRefs(ctx, sessionId, targetSeq, extracted.bodyText, data.referenceLabels);
           setEditNotes(extracted.notes);
-          setDraft(extracted.bodyText);
+          setKnownSessionRefs(restoredRefs.refs);
+          setDraft(restoredRefs.text);
           setEditAttachments(initialAttachments);
           setError('');
           setDiskChanges(null);
@@ -12061,6 +13835,7 @@ window.__ModuleLoader__.load({
           setEditing(false);
           setEditNotes(null);
           setEditAttachments([]);
+          setKnownSessionRefs([]);
           setDiskChanges(null);
           setError('');
         };
@@ -12093,6 +13868,28 @@ window.__ModuleLoader__.load({
         const handleRemoveAttachment = (itemKey) => {
           revokeObjectUrlForKey(itemKey);
           setEditAttachments((prev) => prev.filter((item) => item.key !== itemKey));
+          if (error) setError('');
+        };
+
+        const handleRememberSessionRef = (ref) => {
+          if (!ref) return;
+          const refKind = ref.kind === 'plugin' || (Boolean(ref.packageName) && !ref.sessionId) ? 'plugin' : 'session';
+          const refId = refKind === 'plugin' ? (ref.packageName || ref.id) : (ref.sessionId || ref.id);
+          if (!refId) return;
+          const refKey = `${refKind}:${refId}`;
+          setKnownSessionRefs((prev) => {
+            const keyOf = (item) => {
+              if (!item) return '';
+              const k = item.kind === 'plugin' || (Boolean(item.packageName) && !item.sessionId) ? 'plugin' : 'session';
+              return `${k}:${k === 'plugin' ? (item.packageName || item.id) : (item.sessionId || item.id)}`;
+            };
+            if (prev.some((item) => keyOf(item) === refKey && item.label === ref.label)) return prev;
+            return [...prev.filter((item) => keyOf(item) !== refKey), ref];
+          });
+        };
+
+        const handleRemoveSessionRef = (ref) => {
+          setDraft((prev) => removeSessionRefFromDraft(prev, ref));
           if (error) setError('');
         };
 
@@ -12145,7 +13942,16 @@ window.__ModuleLoader__.load({
 
         const handleSaveAndSend = async () => {
           if (busy) return;
-          const combined = combineEditableNotesAndDraft(editNotes, draft);
+          const serialized = serializeEditSessionRefs(draft, knownSessionRefs, sessionId);
+          if (serialized.referencedSessionIds.length > MAX_EDIT_SESSION_REFERENCES) {
+            setError(formatLocaleTemplate(translate('edit.refLimitError'), { max: MAX_EDIT_SESSION_REFERENCES }));
+            return;
+          }
+          if (Array.isArray(serialized.referencedPluginPackages) && serialized.referencedPluginPackages.length > MAX_EDIT_PLUGIN_REFERENCES) {
+            setError(formatLocaleTemplate(translate('edit.refPluginLimitError'), { max: MAX_EDIT_PLUGIN_REFERENCES }));
+            return;
+          }
+          const combined = combineEditableNotesAndDraft(editNotes, serialized.text);
           if (!combined.trim() && editAttachments.length === 0) return;
           if (running) {
             setError(translate('edit.busyError'));
@@ -12185,6 +13991,7 @@ window.__ModuleLoader__.load({
             setEditing(false);
             setEditNotes(null);
             setEditAttachments([]);
+            setKnownSessionRefs([]);
             setDiskChanges(null);
           } catch (err) {
             if (err?.code === 'RESTART_REQUIRED' || String(err?.message) === 'RESTART_REQUIRED') {
@@ -12220,6 +14027,11 @@ window.__ModuleLoader__.load({
               keptImages: keptImageItems,
               attachments: editAttachments,
               editNotes,
+              sessionRefs: activeSessionRefs,
+              knownSessionRefs,
+              onRememberSessionRef: handleRememberSessionRef,
+              onRemoveSessionRef: handleRemoveSessionRef,
+              onReportError: setError,
               loadImage,
               error,
               disabled: busy,

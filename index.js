@@ -12,6 +12,7 @@ import {
   sanitizeSideChatSession,
 } from './src/host/sidechat-policy.js';
 import {
+  appendTailOptionsReminderToLlmOptions,
   registerPromptSuggestionsSystemPrompt,
   shouldInterceptLlmCallForSuggestions,
   wrapLlmStreamForPromptSuggestions,
@@ -111,9 +112,18 @@ export function apply(ctx, config = {}) {
       } catch {
         // Never block LLM dispatch on marker cleanup.
       }
+      let shouldSuggest = false;
+      try {
+        shouldSuggest = shouldInterceptLlmCallForSuggestions(ctx, options, store);
+        if (shouldSuggest) {
+          appendTailOptionsReminderToLlmOptions(options);
+        }
+      } catch {
+        // Never block LLM dispatch on suggestion reminder injection.
+      }
       const upstream = next();
       try {
-        if (upstream && shouldInterceptLlmCallForSuggestions(ctx, options, store)) {
+        if (upstream && shouldSuggest) {
           const sid = String(options.sessionId || '').trim();
           return wrapLlmStreamForPromptSuggestions(upstream, {
             onComplete: async ({ hasToolCalls, finishKind, options: extracted }) => {

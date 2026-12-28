@@ -63,7 +63,9 @@ export function createEditSkillPicker(ctx, sessionId, publish) {
   }
   async function list() {
     if (ctx.sessions?.subagentAddress?.(sessionId) != null) return [];
-    const skills = typeof ctx.get === 'function' ? ctx.get('remote.skills') : ctx.remote?.skills;
+    const skills = typeof ctx.get === 'function'
+      ? (ctx.get('remote:skills') ?? ctx.get('remote.skills'))
+      : ctx.remote?.skills;
     if (typeof skills?.list !== 'function') throw new Error('Skill catalog unavailable');
     const result = await skills.list({ sessionId }, lifetime.signal);
     if (!result?.ok || !Array.isArray(result.value?.skills)) throw new Error('Skill catalog unavailable');

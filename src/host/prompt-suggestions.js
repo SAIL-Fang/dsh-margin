@@ -17,6 +17,76 @@ export const PROMPT_SUGGESTIONS_CONTEXT_NAME = 'dsh-margin:prompt-suggestions-re
 export const PROMPT_SUGGESTIONS_CONTEXT_REMINDER =
   'Follow-up suggestions are enabled: end your final user-facing reply (not tool-call steps) with one final line `[OPTIONS: Option 1 | Option 2 | Option 3]` (2–4 concise user-voice next actions in the conversation language, nothing after `]`).';
 
+const TAIL_OPTIONS_REMINDER_BLOCK = `<system-reminder>\n${PROMPT_SUGGESTIONS_CONTEXT_REMINDER}\n</system-reminder>`;
+
+function messageContainsOptionsReminder(msg) {
+  if (!msg || typeof msg !== 'object') return false;
+  if (typeof msg.content === 'string') {
+    return msg.content.includes('[OPTIONS:');
+  }
+  if (Array.isArray(msg.content)) {
+    for (const block of msg.content) {
+      if (block && block.type === 'text' && typeof block.text === 'string' && block.text.includes('[OPTIONS:')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * In long multi-step turns (many tool calls or subagent notices), the turn-start
+ * `systemPrompt.context` reminder can be buried dozens of events back. Append a
+ * transient tail `<system-reminder>` to ONLY the last `user` or `tool` message
+ * when >= 2 assistant steps have elapsed since the last `[OPTIONS:` reminder,
+ * keeping prefix prompt caches and persisted session history untouched.
+ */
+export function appendTailOptionsReminderToLlmOptions(options, { minAssistantSteps = 2 } = {}) {
+  if (!options || typeof options !== 'object' || !Array.isArray(options.messages) || options.messages.length === 0) {
+    return false;
+  }
+  const lastIdx = options.messages.length - 1;
+  const lastMsg = options.messages[lastIdx];
+  if (!lastMsg || typeof lastMsg !== 'object') return false;
+  if (lastMsg.role !== 'user' && lastMsg.role !== 'tool') return false;
+  if (messageContainsOptionsReminder(lastMsg)) return false;
+
+  let assistantSteps = 0;
+  for (let i = lastIdx - 1; i >= 0; i -= 1) {
+    const msg = options.messages[i];
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'assistant') {
+      assistantSteps += 1;
+    }
+    if (messageContainsOptionsReminder(msg)) {
+      break;
+    }
+  }
+  if (assistantSteps < minAssistantSteps) return false;
+
+  let nextLastMsg = null;
+  if (Array.isArray(lastMsg.content)) {
+    nextLastMsg = {
+      ...lastMsg,
+      content: [...lastMsg.content, { type: 'text', text: TAIL_OPTIONS_REMINDER_BLOCK }],
+    };
+  } else if (typeof lastMsg.content === 'string') {
+    nextLastMsg = {
+      ...lastMsg,
+      content: lastMsg.content.length > 0
+        ? `${lastMsg.content}\n${TAIL_OPTIONS_REMINDER_BLOCK}`
+        : TAIL_OPTIONS_REMINDER_BLOCK,
+    };
+  } else {
+    return false;
+  }
+
+  const nextMessages = options.messages.slice();
+  nextMessages[lastIdx] = nextLastMsg;
+  options.messages = nextMessages;
+  return true;
+}
+
 export const PROMPT_SUGGESTIONS_RETIREMENT_TEXT =
   'Follow-up [OPTIONS: ...] suggestions are disabled; do not append [OPTIONS: ...] lines to your replies.';
 

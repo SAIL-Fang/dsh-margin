@@ -12,6 +12,7 @@ import {
 import {
   PROMPT_SUGGESTIONS_CONTEXT_NAME,
   PROMPT_SUGGESTIONS_SECTION_NAME,
+  appendTailOptionsReminderToLlmOptions,
   registerPromptSuggestionsSystemPrompt,
   shouldInterceptLlmCallForSuggestions,
   wrapLlmStreamForPromptSuggestions,
@@ -553,4 +554,39 @@ test('PromptSuggestionsBar keeps suggestions visible across session switch-back,
   } finally {
     globalThis.fetch = prevFetch;
   }
+});
+
+test('appendTailOptionsReminderToLlmOptions injects transient reminder on multi-step turns without mutating earlier messages', () => {
+  const turnStartUser = {
+    role: 'user',
+    content: [{ type: 'text', text: '<system-reminder>Follow-up suggestions are enabled: [OPTIONS: A | B]</system-reminder>\nDo review' }],
+  };
+  const step1Assistant = { role: 'assistant', content: [{ type: 'tool-call', name: 'bash' }] };
+  const step1Tool = { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] };
+  const step2Assistant = { role: 'assistant', content: [{ type: 'tool-call', name: 'wait_agent' }] };
+  const subagentNotice = { role: 'user', content: [{ type: 'text', text: 'Background subagent finished.' }] };
+
+  // Single-step turn (1 assistant step since reminder) -> untouched
+  const shortOpts = { messages: [turnStartUser, step1Assistant, step1Tool] };
+  assert.equal(appendTailOptionsReminderToLlmOptions(shortOpts), false);
+  assert.equal(shortOpts.messages[2].content.length, 1);
+
+  // Multi-step turn (2+ assistant steps since reminder, ending with subagent user notice) -> appends tail reminder cleanly
+  const longOpts = { messages: [turnStartUser, step1Assistant, step1Tool, step2Assistant, subagentNotice] };
+  assert.equal(appendTailOptionsReminderToLlmOptions(longOpts), true);
+  assert.equal(subagentNotice.content.length, 1, 'original message object must not be mutated');
+  assert.equal(longOpts.messages[0], turnStartUser, 'earlier messages must remain identical references for prefix cache');
+  assert.equal(longOpts.messages[4].content.length, 2);
+  assert.match(longOpts.messages[4].content[1].text, /<system-reminder>[\s\S]*\[OPTIONS:/);
+
+  // Idempotent if called again on already-reminded tail
+  assert.equal(appendTailOptionsReminderToLlmOptions(longOpts), false);
+
+  // Also works when last message is a tool result after >=2 assistant steps
+  const toolTailOpts = {
+    messages: [turnStartUser, step1Assistant, step1Tool, step2Assistant, { role: 'tool', toolCallId: 'c2', content: [{ type: 'text', text: 'done' }] }],
+  };
+  assert.equal(appendTailOptionsReminderToLlmOptions(toolTailOpts), true);
+  assert.equal(toolTailOpts.messages[4].content.length, 2);
+  assert.match(toolTailOpts.messages[4].content[1].text, /\[OPTIONS:/);
 });
